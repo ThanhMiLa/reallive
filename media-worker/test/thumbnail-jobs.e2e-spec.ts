@@ -161,10 +161,10 @@ describe('thumbnail worker HTTP contract (Step 1)', () => {
     },
   );
 
-  it('accepts the shared fixture adapted to the local MediaMTX base URL', async () => {
+  it('accepts the shared fixture adapted to the local HLS edge base URL', async () => {
     const baseUrl = 'http://localhost:8898';
     const localApp = await createApplication({
-      MEDIA_WORKER_MEDIAMTX_BASE_URL: baseUrl,
+      MEDIA_WORKER_HLS_EDGE_BASE_URL: baseUrl,
     });
 
     try {

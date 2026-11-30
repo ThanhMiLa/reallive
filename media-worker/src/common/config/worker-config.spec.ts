@@ -3,7 +3,7 @@ import { ConfigurationError, loadWorkerConfig } from './worker-config';
 function baseEnv(): NodeJS.ProcessEnv {
   return {
     NODE_ENV: 'test',
-    MEDIA_WORKER_MEDIAMTX_BASE_URL: 'http://media-server:8888',
+    MEDIA_WORKER_HLS_EDGE_BASE_URL: 'http://media-edge:8888',
   };
 }
 
@@ -24,7 +24,7 @@ describe('loadWorkerConfig', () => {
     expect(config.environment).toBe('test');
     expect(config.http).toMatchObject({
       port: 8090,
-      mediamtxBaseUrl: 'http://media-server:8888',
+      hlsEdgeBaseUrl: 'http://media-edge:8888',
       maxBatchSize: 50,
       maxBodyBytes: 262_144,
     });
@@ -144,23 +144,41 @@ describe('loadWorkerConfig', () => {
     },
   );
 
-  it('rejects an invalid MediaMTX base URL', () => {
+  it('rejects an invalid HLS edge base URL', () => {
     expect(
       issuesFrom({
         ...baseEnv(),
-        MEDIA_WORKER_MEDIAMTX_BASE_URL: 'http://media-server:8888/live',
+        MEDIA_WORKER_HLS_EDGE_BASE_URL: 'http://media-edge:8888/live',
       }),
     ).toContain(
-      'MEDIA_WORKER_MEDIAMTX_BASE_URL must be an origin without a path',
+      'MEDIA_WORKER_HLS_EDGE_BASE_URL must be an origin without a path',
     );
 
     expect(
       issuesFrom({
         ...baseEnv(),
-        MEDIA_WORKER_MEDIAMTX_BASE_URL:
-          'http://user:password@media-server:8888',
+        MEDIA_WORKER_HLS_EDGE_BASE_URL:
+          'http://user:password@media-edge:8888',
       }),
-    ).toContain('MEDIA_WORKER_MEDIAMTX_BASE_URL must not contain credentials');
+    ).toContain('MEDIA_WORKER_HLS_EDGE_BASE_URL must not contain credentials');
+  });
+
+  it('prefers MEDIA_WORKER_HLS_EDGE_BASE_URL over legacy MEDIA_WORKER_MEDIAMTX_BASE_URL and supports legacy fallback', () => {
+    const preferred = loadWorkerConfig({
+      NODE_ENV: 'test',
+      MEDIA_WORKER_HLS_EDGE_BASE_URL: 'http://media-edge:8888',
+      MEDIA_WORKER_MEDIAMTX_BASE_URL: 'http://media-server:8888',
+    });
+    expect(preferred.http.hlsEdgeBaseUrl).toBe('http://media-edge:8888');
+
+    const fallback = loadWorkerConfig({
+      NODE_ENV: 'test',
+      MEDIA_WORKER_MEDIAMTX_BASE_URL: 'http://media-server:8888',
+    });
+    expect(fallback.http.hlsEdgeBaseUrl).toBe('http://media-server:8888');
+
+    const defaultConfig = loadWorkerConfig({ NODE_ENV: 'test' });
+    expect(defaultConfig.http.hlsEdgeBaseUrl).toBe('http://media-edge:8888');
   });
 
   it('rejects invalid numbers and unsafe timeout relationships', () => {

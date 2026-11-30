@@ -35,7 +35,7 @@ export class ThumbnailCaptureService {
       !isAllowedMediamtxPlaybackUrl(
         job.playbackUrl,
         job.sessionId,
-        this.config.http.mediamtxBaseUrl,
+        this.config.http.hlsEdgeBaseUrl,
       )
     )
       throw new Error('INVALID_JOB');

@@ -14,6 +14,8 @@ rtmpAddress: :1935
 hls: true
 hlsAddress: :8888
 hlsVariant: fmp4
+hlsAlwaysRemux: true
+hlsCDNSecret: ""
 hlsAllowOrigins: ['http://localhost:5173']
 
 rtsp: false

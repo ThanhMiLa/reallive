@@ -37,11 +37,11 @@ export class ThumbnailJobsService {
         !isAllowedMediamtxPlaybackUrl(
           job.playbackUrl,
           job.sessionId,
-          this.config.http.mediamtxBaseUrl,
+          this.config.http.hlsEdgeBaseUrl,
         )
       ) {
         throw badRequest('INVALID_PLAYBACK_URL', 'playbackUrl is not allowed', [
-          `jobs.${index}.playbackUrl: must match the configured MediaMTX base URL and /live/{sessionId}/index.m3u8`,
+          `jobs.${index}.playbackUrl: must match the configured HLS edge base URL and /live/{sessionId}/index.m3u8`,
         ]);
       }
     }

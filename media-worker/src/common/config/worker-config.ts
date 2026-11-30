@@ -13,7 +13,7 @@ export interface WorkerConfig {
   environment: string;
   http: {
     port: number;
-    mediamtxBaseUrl: string;
+    hlsEdgeBaseUrl: string;
     maxBatchSize: number;
     maxBodyBytes: number;
   };
@@ -66,6 +66,7 @@ export interface WorkerConfig {
 export const WORKER_ENV_KEYS = [
   'NODE_ENV',
   'PORT',
+  'MEDIA_WORKER_HLS_EDGE_BASE_URL',
   'MEDIA_WORKER_MEDIAMTX_BASE_URL',
   'MEDIA_WORKER_MAX_BATCH_SIZE',
   'MEDIA_WORKER_MAX_BODY_BYTES',
@@ -118,7 +119,7 @@ export class ConfigurationError extends Error {
 
 const DEFAULTS = {
   port: 8090,
-  mediamtxBaseUrl: 'http://media-server:8888',
+  hlsEdgeBaseUrl: 'http://media-edge:8888',
   maxBatchSize: 50,
   maxBodyBytes: 262_144,
   jobDeadlineSeconds: 240,
@@ -258,11 +259,20 @@ export function loadWorkerConfig(
     min: 1,
     max: 65_535,
   }) as number;
-  const mediamtxBaseUrl = reader.url(
-    'MEDIA_WORKER_MEDIAMTX_BASE_URL',
-    reader.string('MEDIA_WORKER_MEDIAMTX_BASE_URL', {
-      defaultValue: DEFAULTS.mediamtxBaseUrl,
-    }),
+  const rawEdgeUrl = reader.string('MEDIA_WORKER_HLS_EDGE_BASE_URL');
+  const rawLegacyMediaUrl =
+    rawEdgeUrl === undefined
+      ? reader.string('MEDIA_WORKER_MEDIAMTX_BASE_URL')
+      : undefined;
+  const edgeUrlKey =
+    rawEdgeUrl !== undefined
+      ? 'MEDIA_WORKER_HLS_EDGE_BASE_URL'
+      : rawLegacyMediaUrl !== undefined
+        ? 'MEDIA_WORKER_MEDIAMTX_BASE_URL'
+        : 'MEDIA_WORKER_HLS_EDGE_BASE_URL';
+  const hlsEdgeBaseUrl = reader.url(
+    edgeUrlKey,
+    rawEdgeUrl ?? rawLegacyMediaUrl ?? DEFAULTS.hlsEdgeBaseUrl,
     { allowPath: false },
   );
   const maxBatchSize = reader.integer('MEDIA_WORKER_MAX_BATCH_SIZE', {
@@ -464,7 +474,7 @@ export function loadWorkerConfig(
     environment,
     http: {
       port,
-      mediamtxBaseUrl: mediamtxBaseUrl as string,
+      hlsEdgeBaseUrl: hlsEdgeBaseUrl as string,
       maxBatchSize,
       maxBodyBytes,
     },
