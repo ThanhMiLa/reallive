@@ -497,10 +497,32 @@ def run_suite():
             require({"h264", "aac"} <= codecs, f"Expected h264+aac codecs, got {codecs}")
             print("PASS: 4-stage-hls-clean-playlists-and-cross-viewer-cache-hit", flush=True)
 
-            # 4. Worker Read JWT works across edge (for media-worker thumbnail capture)
+            # 4. Worker Read JWT works across edge AND real media-worker FFmpeg ffconcat capture produces valid JPEG
             st_w, hdrs_w, _ = request_http(seg_url, token=worker_jwt)
             require(st_w == 200 and hdrs_w.get("x-cache-status") == "HIT", f"Worker Read JWT failed or missed cache: {st_w} {hdrs_w.get('x-cache-status')}")
-            print("PASS: media-worker-read-jwt-and-cache-hit", flush=True)
+            thumb_path = Path(tmp) / "thumb.jpg"
+            ffconcat = (
+                f"ffconcat version 1.0\n"
+                f"file '{master_url}'\n"
+                f"option headers 'Authorization: Bearer {worker_jwt}'\n"
+                f"option live_start_index -1\n"
+            )
+            thumb_proc = subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+                    "-protocol_whitelist", "pipe,http,https,tcp,tls,crypto",
+                    "-f", "concat", "-safe", "0", "-i", "pipe:0",
+                    "-map", "0:v:0", "-an", "-sn", "-dn",
+                    "-vf", "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2:black,setsar=1",
+                    "-frames:v", "1", "-y", str(thumb_path),
+                ],
+                input=ffconcat.encode(),
+                capture_output=True,
+                timeout=20,
+            )
+            require(thumb_proc.returncode == 0 and thumb_path.is_file() and thumb_path.read_bytes()[:3] == b"\xff\xd8\xff",
+                    f"FFmpeg thumbnail capture via media-edge failed: rc={thumb_proc.returncode} stderr={thumb_proc.stderr.decode(errors='ignore')}")
+            print("PASS: media-worker-read-jwt-cache-hit-and-ffmpeg-jpeg-capture", flush=True)
 
             # 5. Per-request JWT enforcement across ALL 4 stages (including cached init & segment!)
             wrong_path_jwt = fixture.issue(state, "read", f"live/{uuid4()}", 300)
