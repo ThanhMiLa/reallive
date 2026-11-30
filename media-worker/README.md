@@ -41,7 +41,7 @@ Các lỗi chính:
 | `413` | `REQUEST_BODY_TOO_LARGE` | Vượt `MEDIA_WORKER_MAX_BODY_BYTES` |
 | `503` | `QUEUE_UNAVAILABLE` | Queue không khả dụng |
 
-`playbackUrl` được kiểm tra bằng URL parser: protocol/host/port phải khớp `MEDIA_WORKER_MEDIAMTX_BASE_URL`, không có credential/query/fragment, path phải đúng `/live/{sessionId}/index.m3u8`. Không dùng `startsWith` và không nhận URL nguồn tùy ý.
+`playbackUrl` được kiểm tra bằng URL parser: protocol/host/port phải khớp `MEDIA_WORKER_HLS_EDGE_BASE_URL` (hoặc fallback cũ `MEDIA_WORKER_MEDIAMTX_BASE_URL`), không có credential/query/fragment, path phải đúng `/live/{sessionId}/index.m3u8`. Không dùng `startsWith` và không nhận URL nguồn tùy ý.
 
 ## Cấu trúc
 
@@ -81,10 +81,10 @@ npm run start:dev
 
 API nội bộ không cần service token. Không commit `.env`.
 
-- Worker chạy trên host: giữ `MEDIA_WORKER_MEDIAMTX_BASE_URL=http://localhost:8898` (port HLS đang map từ container `media-server`).
-- Worker chạy bằng Compose ở root: Compose đặt MediaMTX thành `http://media-server:8888`, Redis thành `redis:6379` và callback tới Stream Service trên host tại `http://host.docker.internal:8082`.
+- Worker chạy trên host: giữ `MEDIA_WORKER_HLS_EDGE_BASE_URL=http://localhost:8898` (port HLS đang map từ container `media-edge`).
+- Worker chạy bằng Compose ở root: Compose đặt HLS edge thành `http://media-edge:8888`, Redis thành `redis:6379` và callback tới Stream Service trên host tại `http://host.docker.internal:8082`.
 
-Kiểm tra API trong terminal khác, tại thư mục `media-worker/`. Fixture dùng chung giữ URL nội bộ `media-server:8888`; lệnh dưới đọc `.env` và đổi URL trong bộ nhớ cho khớp MediaMTX base URL của môi trường local, không sửa file fixture:
+Kiểm tra API trong terminal khác, tại thư mục `media-worker/`. Fixture dùng chung giữ URL nội bộ `media-server:8888`; lệnh dưới đọc `.env` và đổi URL trong bộ nhớ cho khớp HLS edge base URL của môi trường local, không sửa file fixture:
 
 ```sh
 node --env-file=.env <<'NODE'
@@ -92,7 +92,7 @@ const { readFileSync } = require('node:fs');
 const batch = JSON.parse(readFileSync(
   '../docs/contracts/thumbnail/fixtures/thumbnail-jobs-batch.valid.json', 'utf8',
 ));
-const baseUrl = process.env.MEDIA_WORKER_MEDIAMTX_BASE_URL || 'http://media-server:8888';
+const baseUrl = process.env.MEDIA_WORKER_HLS_EDGE_BASE_URL || process.env.MEDIA_WORKER_MEDIAMTX_BASE_URL || 'http://media-edge:8888';
 for (const job of batch.jobs) {
   job.playbackUrl = new URL(`/live/${job.sessionId}/index.m3u8`, baseUrl).href;
 }
@@ -120,7 +120,7 @@ Mọi giá trị đọc từ biến môi trường và được validate trướ
 | Biến | Mặc định | Ghi chú |
 | --- | --- | --- |
 | `PORT` | `8090` | Cổng HTTP nội bộ |
-| `MEDIA_WORKER_MEDIAMTX_BASE_URL` | `http://media-server:8888` | Origin http(s), không path/query/credential |
+| `MEDIA_WORKER_HLS_EDGE_BASE_URL` | `http://media-edge:8888` | Origin http(s) của HLS edge, không path/query/credential (`MEDIA_WORKER_MEDIAMTX_BASE_URL` được giữ làm fallback cũ) |
 | `MEDIA_WORKER_MAX_BATCH_SIZE` | `50` | 1–500 job/request |
 | `MEDIA_WORKER_MAX_BODY_BYTES` | `262144` | 1 KiB–10 MiB |
 | `MEDIA_WORKER_JOB_DEADLINE_SECONDS` | `240` | Phải lớn hơn tổng timeout FFmpeg + upload + callback |
@@ -190,10 +190,10 @@ Stream Service hiện chạy trên host. Trong môi trường chạy Stream Serv
 
 ```dotenv
 MEDIA_WORKER_BASE_URL=http://localhost:8090
-STREAM_MEDIA_INTERNAL_HLS_BASE_URL=http://media-server:8888
+STREAM_MEDIA_INTERNAL_HLS_BASE_URL=http://media-edge:8888
 ```
 
-Khởi động lại backend sau khi đổi env. `STREAM_MEDIA_INTERNAL_HLS_BASE_URL` dùng để tạo URL gửi cho Worker, nên phải khớp origin MediaMTX trong container; URL HLS public cho player vẫn là `http://localhost:8898`.
+Khởi động lại backend sau khi đổi env. `STREAM_MEDIA_INTERNAL_HLS_BASE_URL` dùng để tạo URL gửi cho Worker, nên phải khớp origin `media-edge` trong container; URL HLS public cho player vẫn là `http://localhost:8898`.
 
 Nếu Worker đang chạy bằng `npm run start:dev` trên host, dừng tiến trình đó trước để giải phóng cổng `8090` và tránh chạy đồng thời hai consumer.
 
@@ -204,7 +204,7 @@ docker compose ps media-worker
 curl -fsS http://127.0.0.1:8090/health/ready
 ```
 
-Container tên `media-worker`, image `reallive-media-worker:0.1.0`. Compose đợi Redis và MediaMTX healthy trước khi chạy Worker; healthcheck Worker gọi readiness và kiểm tra được kết nối Redis. Worker tham gia network `default` để đọc MediaMTX và `data` để dùng Redis. Callback gọi trực tiếp host qua `host.docker.internal`, không qua Gateway. Compose cho phép shutdown trong 60 giây, dài hơn timeout Worker 45 giây. File JPEG tạm nằm trong filesystem container, không lưu vào volume lâu dài.
+Container tên `media-worker`, image `reallive-media-worker:0.1.0`. Compose đợi Redis và `media-edge` healthy trước khi chạy Worker; healthcheck Worker gọi readiness và kiểm tra được kết nối Redis. Worker tham gia network `default` để đọc `media-edge` và `data` để dùng Redis. Callback gọi trực tiếp host qua `host.docker.internal`, không qua Gateway. Compose cho phép shutdown trong 60 giây, dài hơn timeout Worker 45 giây. File JPEG tạm nằm trong filesystem container, không lưu vào volume lâu dài.
 
 ### Build image riêng
 
@@ -240,7 +240,7 @@ Sau `npm run build`, truyền một `ThumbnailJobInput` JSON qua stdin; file đ�
 npm run thumbnail:capture -- --keep-output < /path/to/private-job.json
 ```
 
-JSON cần các trường `jobId`, `sessionId`, `playbackUrl`, `readToken`, `readExpiresAt`, `jobDeadlineAt`. URL phải khớp `MEDIA_WORKER_MEDIAMTX_BASE_URL` và `/live/{sessionId}/index.m3u8`. Kết quả gồm đường dẫn JPEG và metadata; không truyền token qua argument. Bỏ `--keep-output` để tự dọn JPEG sau khi kiểm tra. Đường dẫn khi `kept=false` chỉ là metadata và file đã được xóa.
+JSON cần các trường `jobId`, `sessionId`, `playbackUrl`, `readToken`, `readExpiresAt`, `jobDeadlineAt`. URL phải khớp `MEDIA_WORKER_HLS_EDGE_BASE_URL` và `/live/{sessionId}/index.m3u8`. Kết quả gồm đường dẫn JPEG và metadata; không truyền token qua argument. Bỏ `--keep-output` để tự dọn JPEG sau khi kiểm tra. Đường dẫn khi `kept=false` chỉ là metadata và file đã được xóa.
 
 FFmpeg và FFprobe phải có trên PATH hoặc được cấu hình qua `.env`. `MEDIA_WORKER_FFMPEG_THREADS`, `MEDIA_WORKER_MAX_JPEG_BYTES`, `MEDIA_WORKER_PROCESS_OUTPUT_BYTES`, `MEDIA_WORKER_TERMINATION_GRACE_MS` cấu hình giới hạn xử lý. Consumer production vẫn tắt; kết quả capture chưa được upload hoặc callback.
 

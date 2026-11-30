@@ -32,7 +32,7 @@ Cả hai timestamp phải có ngày, giờ, phút, giây và múi giờ `Z` ho�
 Quy tắc `playbackUrl`:
 
 - So sánh bằng URL parser, không dùng `startsWith`.
-- Protocol, hostname và port phải khớp `MEDIA_WORKER_MEDIAMTX_BASE_URL`.
+- Protocol, hostname và port phải khớp `MEDIA_WORKER_HLS_EDGE_BASE_URL` (hoặc biến fallback cũ `MEDIA_WORKER_MEDIAMTX_BASE_URL`).
 - Base URL đã cấu hình phải là origin `http(s)`, không có credential, query, fragment hoặc path nghiệp vụ.
 - URL không được có username/password, query hoặc fragment.
 - Path phải chính xác `/live/{sessionId}/index.m3u8`; `sessionId` trong path phải bằng `jobs[].sessionId`.
