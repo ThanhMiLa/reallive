@@ -382,7 +382,8 @@ describe('Stream Manager (persistent stream key)', () => {
     )
     await waitFor(() => expect(mocks.hls.length).toBeGreaterThan(0))
     const hls = mocks.hls.at(-1)!
-    expect(hls.source).toContain('cookieCheck=1')
+    expect(hls.source).toBe(`http://localhost:8898/live/${sessionId}/index.m3u8`)
+    expect(hls.source).not.toContain('cookieCheck=')
     const request = await hls.config.fetchSetup(
       { url: `http://localhost:8898/live/${sessionId}/video.m3u8` },
       { headers: new Headers(), method: 'GET' },
