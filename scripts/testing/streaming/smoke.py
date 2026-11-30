@@ -168,20 +168,23 @@ def run(state):
         status, _, headers, _ = get(playback, method='OPTIONS', headers={
             'Origin': 'http://untrusted.invalid', 'Access-Control-Request-Method': 'GET',
             'Access-Control-Request-Headers': 'authorization'})
-        require(headers.get('Access-Control-Allow-Origin') not in ['*', 'http://untrusted.invalid'], 'Untrusted CORS origin allowed')
+        require(status == 403 and headers.get('Access-Control-Allow-Origin') not in ['*', 'http://untrusted.invalid'], 'Untrusted CORS origin allowed')
         passed('cors-authorization-preflight-and-origin-allowlist')
 
         def master_ready():
             result = get(playback, read)
             return result if result[0] == 200 else None
 
-        _, manifest, _, master_url = wait_for(master_ready, timeout=20)
+        _, manifest, master_headers, master_url = wait_for(master_ready, timeout=20)
         require(manifest.startswith(b'#EXTM3U'), 'Invalid HLS manifest')
+        require(b'?session=' not in manifest, 'Master playlist leaked origin session query parameter')
+        require(master_headers.get('Cache-Control') == 'no-store', 'Edge master playlist must send Cache-Control: no-store')
         variants = [line for line in manifest.decode().splitlines() if line and not line.startswith('#')]
         # fMP4 HLS can put audio in its own rendition playlist, separate from video.
         variants += re.findall(r'#EXT-X-MEDIA:[^\n]*URI="([^"]+)"', manifest.decode())
         require(bool(variants), 'No HLS variant')
         codecs = set()
+        last_segment_url = None
         for variant in dict.fromkeys(variants):
             playlist_url = safe_media_url(master_url, variant, path)
 
@@ -191,11 +194,13 @@ def run(state):
 
             _, playlist, _, playlist_url = wait_for(playlist_ready, timeout=20)
             text = playlist.decode()
+            require('?session=' not in text, 'Media playlist leaked origin session query parameter')
             initialization = re.search(r'#EXT-X-MAP:URI="([^"]+)"', text)
             segments = [line for line in text.splitlines() if line and not line.startswith('#')]
             require(initialization is not None and bool(segments), 'fMP4 init/segment missing')
             init_url = safe_media_url(playlist_url, initialization.group(1), path)
             segment_url = safe_media_url(playlist_url, segments[-1], path)
+            last_segment_url = segment_url
             init_status, init, _, _ = get(init_url, read)
             segment_status, segment, _, _ = get(segment_url, read)
             require(init_status == segment_status == 200 and init and segment, 'Cannot fetch HLS media')
@@ -212,27 +217,41 @@ def run(state):
         passed('authenticated-hls-playlist-init-segment-and-av-decode', codecs=sorted(codecs),
                segmentExtension=Path(urlsplit(segment_url).path).suffix)
 
+        second_viewer_read = fixture.issue(state, 'read', path, 900, subject=str(uuid4()))
+        cache_status, _, cache_headers, _ = get(last_segment_url, second_viewer_read)
+        require(cache_status == 200 and cache_headers.get('X-Cache-Status') == 'HIT',
+                f'Second viewer did not hit edge cache: status={cache_status}, cache={cache_headers.get("X-Cache-Status")}')
+        ingest_edge_status, _, _, _ = get('http://localhost:8898/' + ingest_path + '/index.m3u8', relay_read)
+        require(ingest_edge_status == 404, f'Edge must block /ingest/* with 404, got {ingest_edge_status}')
+        passed('edge-cross-viewer-cache-hit-and-ingest-path-blocked')
+
         read_cases = {'missing': None, 'wrong-action': publish,
                       'wrong-path': fixture.issue(state, 'read', 'live/' + str(uuid4()), 900),
                       'wrong-signature': fixture.corrupt_signature(read),
                       'expired': fixture.issue(state, 'read', path, -1)}
         for name, token in read_cases.items():
             status, _, _, _ = get(playback, token)
-            require(status in [401, 403], 'Invalid Read JWT accepted for new HLS session: ' + name)
-        passed('new-hls-session-rejects-missing-action-path-signature-expiry')
+            require(status in [401, 403], 'Invalid Read JWT accepted for master playlist: ' + name)
+            seg_status, _, _, _ = get(last_segment_url, token)
+            require(seg_status in [401, 403], 'Invalid Read JWT accepted for cached segment: ' + name)
+        passed('edge-rejects-missing-action-path-signature-expiry-on-master-and-segment')
 
-        short_read = fixture.issue(state, 'read', path, 4)
+        short_read = fixture.issue(state, 'read', path, 3)
         status, short_master, _, short_master_url = get(playback, short_read)
-        require(status == 200, 'Short-lived Read JWT did not open an HLS session')
+        require(status == 200, 'Short-lived Read JWT did not load master playlist before expiry')
         short_variant = next(line for line in short_master.decode().splitlines() if line and not line.startswith('#'))
         short_playlist = safe_media_url(short_master_url, short_variant, path)
-        expiration = json.loads(fixture.unb64url(short_read.split('.')[1]))['exp']
-        time.sleep(max(0, expiration - time.time() + 0.1))
         status, _, _, _ = get(short_playlist, short_read)
-        require(status == 200, 'Existing HLS session unexpectedly closed at JWT expiry')
+        require(status == 200, 'Short-lived Read JWT did not load media playlist before expiry')
+        expiration = json.loads(fixture.unb64url(short_read.split('.')[1]))['exp']
+        time.sleep(max(0, expiration - time.time() + 1.1))
+        status, _, _, _ = get(short_playlist, short_read)
+        require(status == 401, f'Expired Read JWT was not rejected on media playlist: {status}')
+        status, _, _, _ = get(last_segment_url, short_read)
+        require(status == 401, f'Expired Read JWT was not rejected on cached segment: {status}')
         status, _, _, _ = get(playback, short_read)
-        require(status in [401, 403], 'Expired original Read JWT opened a new HLS session')
-        passed('existing-hls-session-not-revoked-by-expired-jwt')
+        require(status == 401, f'Expired Read JWT was not rejected on master playlist: {status}')
+        passed('expired-jwt-rejected-across-master-playlist-and-segment')
 
         stop(process)
         process = None
