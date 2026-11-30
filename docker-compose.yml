@@ -55,7 +55,7 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: "6379"
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
-      MEDIA_WORKER_MEDIAMTX_BASE_URL: http://media-server:8888
+      MEDIA_WORKER_HLS_EDGE_BASE_URL: http://media-edge:8888
       MEDIA_WORKER_TEMP_DIR: /var/lib/media-worker/tmp
       MEDIA_WORKER_FFMPEG_PATH: ffmpeg
       MEDIA_WORKER_FFPROBE_PATH: ffprobe
@@ -68,7 +68,7 @@ services:
     depends_on:
       redis:
         condition: service_healthy
-      media-server:
+      media-edge:
         condition: service_healthy
     healthcheck:
       test:

@@ -23,7 +23,7 @@ async function bootstrap(): Promise<void> {
   const logger = new Logger('Bootstrap');
   logger.log(`media-worker listening on port ${config.http.port}`);
   logger.log(
-    `Allowed MediaMTX source: ${config.http.mediamtxBaseUrl}/live/{sessionId}/index.m3u8`,
+    `Allowed HLS edge source: ${config.http.hlsEdgeBaseUrl}/live/{sessionId}/index.m3u8`,
   );
   logger.log(
     `Batch limit ${config.http.maxBatchSize} jobs; body limit ${config.http.maxBodyBytes} bytes`,
