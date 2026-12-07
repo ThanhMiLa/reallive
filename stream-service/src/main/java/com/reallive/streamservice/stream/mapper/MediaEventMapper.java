@@ -2,9 +2,9 @@ package com.reallive.streamservice.stream.mapper;
 
 import com.reallive.streamservice.common.exception.AppException;
 import com.reallive.streamservice.common.exception.ErrorCode;
+import com.reallive.streamservice.stream.adapter.kafka.message.MediaIngestEventMessage;
 import com.reallive.streamservice.stream.dto.MediaEventOutcome;
 import com.reallive.streamservice.stream.dto.MediaIngestEventCommand;
-import com.reallive.streamservice.stream.dto.request.MediaEventRequest;
 import com.reallive.streamservice.stream.dto.response.MediaEventResponse;
 import com.reallive.streamservice.stream.entity.enums.MediaSourceType;
 import com.reallive.streamservice.stream.entity.enums.StreamSessionStatus;
@@ -31,15 +31,15 @@ public class MediaEventMapper {
         }
     }
 
-    public MediaIngestEventCommand toIngestCommand(MediaEventRequest request) {
-        UUID ingestKeyId = extractIngestKeyId(request.path());
-        MediaSourceType sourceType = MediaSourceType.fromValue(request.sourceType());
+    public MediaIngestEventCommand toIngestCommand(MediaIngestEventMessage message) {
+        UUID ingestKeyId = extractIngestKeyId(message.path());
+        MediaSourceType sourceType = MediaSourceType.fromValue(message.sourceType());
         if (sourceType == null || !sourceType.isPublisher()) {
             throw new AppException(ErrorCode.STREAM_REQUEST_INVALID);
         }
-        LocalDateTime occurredAt = LocalDateTime.ofInstant(request.occurredAt(), ZoneOffset.UTC);
+        LocalDateTime occurredAt = LocalDateTime.ofInstant(message.occurredAt(), ZoneOffset.UTC);
         return new MediaIngestEventCommand(
-                ingestKeyId, request.sourceId(), sourceType, request.eventId(), occurredAt);
+                ingestKeyId, message.sourceId(), sourceType, message.eventId(), occurredAt);
     }
 
     public MediaEventResponse toResponse(

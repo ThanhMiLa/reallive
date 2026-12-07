@@ -20,8 +20,6 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
 
-import java.time.Instant;
-import java.util.Map;
 import java.util.UUID;
 
 import static org.hamcrest.Matchers.hasSize;
@@ -67,6 +65,7 @@ class MediaSecurityTest {
         mvc.perform(post("/api/media/events")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/media/events")).andExpect(status().isUnauthorized());
         mvc.perform(get("/internal/api/media-events")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/internal/api/media-events")).andExpect(status().isUnauthorized());
         mvc.perform(post("/internal/api/media-events/child")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/streams")).andExpect(status().isUnauthorized());
         mvc.perform(get("/error")).andExpect(status().isUnauthorized());
@@ -84,17 +83,7 @@ class MediaSecurityTest {
 
     @Test
     void internalEndpointsAcceptRequestsWithoutCredentials() throws Exception {
-        byte[] body = mapper.writeValueAsBytes(Map.of(
-                "eventId", UUID.randomUUID(),
-                "eventType", "ONLINE",
-                "path", "ingest/" + UUID.randomUUID(),
-                "sourceId", UUID.randomUUID(),
-                "sourceType", "rtmpConn",
-                "occurredAt", Instant.now()
-        ));
-        mvc.perform(post("/internal/api/media-events")
-                        .contentType("application/json")
-                        .content(body))
+        mvc.perform(post("/internal/api/media/restore-ingest-paths"))
                 .andExpect(status().isNotFound());
         mvc.perform(get("/internal/api/streams/" + UUID.randomUUID() + "/chat-context"))
                 .andExpect(status().isNotFound());

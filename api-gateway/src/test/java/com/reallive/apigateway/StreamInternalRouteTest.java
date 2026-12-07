@@ -139,10 +139,10 @@ class StreamInternalRouteTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-            "/stream/api/../internal/api/media-events",
-            "/stream/api/%2e%2e/internal/api/media-events",
-            "/stream/api/..;/internal/api/media-events",
-            "/stream/api/%2e%2e%2finternal/api/media-events"
+            "/stream/api/../internal/api/viewer-heartbeats",
+            "/stream/api/%2e%2e/internal/api/viewer-heartbeats",
+            "/stream/api/..;/internal/api/viewer-heartbeats",
+            "/stream/api/%2e%2e%2finternal/api/viewer-heartbeats"
     })
     void ambiguousPathsCannotReachInternalEndpoints(String path) throws Exception {
         client.post().uri(URI.create("http://localhost:" + gatewayPort + path)).cookie("access_token", accessToken())

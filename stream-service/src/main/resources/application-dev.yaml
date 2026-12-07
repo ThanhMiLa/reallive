@@ -39,6 +39,29 @@ spring:
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     client-id: stream-service
+    admin:
+      fail-fast: true
+      operation-timeout: 10s
+      properties:
+        request.timeout.ms: 5000
+        default.api.timeout.ms: 10000
+        retries: 3
+    consumer:
+      group-id: ${STREAM_MEDIA_INGEST_CONSUMER_GROUP:stream.media-ingest.v1}
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      max-poll-records: 1
+      properties:
+        allow.auto.create.topics: false
+        request.timeout.ms: 10000
+        default.api.timeout.ms: 15000
+        retry.backoff.ms: 500
+        max.poll.interval.ms: 300000
+    listener:
+      ack-mode: record
+      missing-topics-fatal: true
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
@@ -99,6 +122,15 @@ stream:
         conns-kick: ${STREAM_MEDIA_CONTROL_PATH_CONNS_KICK:/v3/%s/conns/kick/}
         ingest-prefix: ${STREAM_MEDIA_INGEST_PATH_PREFIX:ingest/}
         stream-prefix: ${STREAM_MEDIA_STREAM_PATH_PREFIX:live/}
+    ingest-kafka:
+      consumer-enabled: ${STREAM_MEDIA_INGEST_CONSUMER_ENABLED:true}
+      topic: ${STREAM_MEDIA_INGEST_TOPIC:stream.media.ingest-events.v1}
+      dead-letter-topic: ${STREAM_MEDIA_INGEST_DLT_TOPIC:stream.media.ingest-events.v1.dlt}
+      partitions: ${STREAM_MEDIA_INGEST_TOPIC_PARTITIONS:3}
+      replicas: ${STREAM_MEDIA_INGEST_TOPIC_REPLICAS:1}
+      retention-ms: ${STREAM_MEDIA_INGEST_TOPIC_RETENTION_MS:604800000}
+      max-retries: ${STREAM_MEDIA_INGEST_MAX_RETRIES:2}
+      retry-backoff-ms: ${STREAM_MEDIA_INGEST_RETRY_BACKOFF_MS:1000}
   lifecycle:
     reconnect-grace: ${STREAM_RECONNECT_GRACE:60s}
     reconnect-sweep-enabled: ${STREAM_RECONNECT_SWEEP_ENABLED:true}

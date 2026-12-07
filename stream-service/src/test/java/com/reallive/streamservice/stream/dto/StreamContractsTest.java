@@ -2,7 +2,7 @@ package com.reallive.streamservice.stream.dto;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import com.reallive.streamservice.stream.dto.request.MediaEventRequest;
+import com.reallive.streamservice.stream.adapter.kafka.message.MediaIngestEventMessage;
 import com.reallive.streamservice.stream.dto.request.SaveStreamSetupRequest;
 import com.reallive.streamservice.stream.dto.response.StreamKeyResponse;
 import com.reallive.streamservice.stream.entity.StreamSessionEntity;
@@ -45,11 +45,12 @@ class StreamContractsTest {
     }
 
     @Test
-    void mediaEventRequestRequiresIngestPathAndPublisherSourceType() {
+    void mediaIngestEventMessageRequiresSchemaVersionIngestPathAndPublisherSourceType() {
         try (var factory = Validation.buildDefaultValidatorFactory()) {
             var validator = factory.getValidator();
             var valid =
-                    new MediaEventRequest(
+                    new MediaIngestEventMessage(
+                            1,
                             UUID.randomUUID(),
                             "ONLINE",
                             "ingest/" + UUID.randomUUID(),
@@ -59,7 +60,8 @@ class StreamContractsTest {
             assertTrue(validator.validate(valid).isEmpty());
 
             var playbackPath =
-                    new MediaEventRequest(
+                    new MediaIngestEventMessage(
+                            1,
                             UUID.randomUUID(),
                             "ONLINE",
                             "live/" + UUID.randomUUID(),
@@ -69,7 +71,8 @@ class StreamContractsTest {
             assertFalse(validator.validate(playbackPath).isEmpty());
 
             var relaySource =
-                    new MediaEventRequest(
+                    new MediaIngestEventMessage(
+                            1,
                             UUID.randomUUID(),
                             "ONLINE",
                             "ingest/" + UUID.randomUUID(),
