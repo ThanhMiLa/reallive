@@ -117,10 +117,16 @@ end
 local now = ngx.time()
 local cache_key = sha256_b64(token .. "|" .. expected_path)
 if cache_key then
-    local cached_exp = TOKEN_CACHE:get(cache_key)
-    if type(cached_exp) == "number" and now < cached_exp then
-        attach_origin_shield_headers()
-        return
+    local cached = TOKEN_CACHE:get(cache_key)
+    if type(cached) == "string" then
+        local exp_str, cached_sub = cached:match("^([^|]+)|(.*)$")
+        local cached_exp = exp_str and tonumber(exp_str) or nil
+        if cached_exp and now < cached_exp then
+            ngx.ctx.ccu_session_id = session_id
+            ngx.ctx.ccu_viewer_sub = cached_sub
+            attach_origin_shield_headers()
+            return
+        end
     end
 end
 
@@ -191,10 +197,21 @@ if not has_read_permission(payload.mediamtx_permissions, expected_path) then
     return ngx.exit(ngx.HTTP_FORBIDDEN)
 end
 
+local subject = ""
+if type(payload.sub) == "string" and not payload.sub:find("|", 1, true) then
+    subject = payload.sub
+end
+ngx.ctx.ccu_session_id = session_id
+ngx.ctx.ccu_viewer_sub = subject
+
 if cache_key then
     local remaining = payload.exp - now
     if remaining >= 1 then
-        TOKEN_CACHE:set(cache_key, payload.exp, math.min(TOKEN_CACHE_MAX_TTL_SEC, remaining))
+        TOKEN_CACHE:set(
+            cache_key,
+            tostring(payload.exp) .. "|" .. subject,
+            math.min(TOKEN_CACHE_MAX_TTL_SEC, remaining)
+        )
     end
 end
 

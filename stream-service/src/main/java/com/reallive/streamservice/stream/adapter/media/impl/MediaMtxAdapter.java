@@ -72,9 +72,7 @@ public class MediaMtxAdapter implements MediaServerAdapter {
         var payload =
                 Map.of(
                         "source", "publisher",
-                        "overridePublisher", false,
-                        "runOnRead", "",
-                        "runOnUnread", "");
+                        "overridePublisher", false);
         var response = request(HttpMethod.POST, paths().getConfigAdd() + name, payload);
         if (response.status() == 400
                 && "path already exists".equals(response.body().path("error").asString())) {

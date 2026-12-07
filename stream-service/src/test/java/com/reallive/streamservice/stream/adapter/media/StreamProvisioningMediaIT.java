@@ -108,9 +108,6 @@ class StreamProvisioningMediaIT extends PostgresIntegrationTestSupport {
                     .withCopyToContainer(
                             Transferable.of(hookScript("media_hook.py"), 0755),
                             "/hooks/media_hook.py")
-                    .withCopyToContainer(
-                            Transferable.of(hookScript("viewer_hook.py"), 0755),
-                            "/hooks/viewer_hook.py")
                     .withExtraHost("host.docker.internal", "host-gateway")
                     .withEnv(
                             "MTX_AUTHJWTJWKS",

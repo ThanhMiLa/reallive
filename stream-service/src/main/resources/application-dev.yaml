@@ -119,4 +119,8 @@ stream:
     worker-read-timeout: ${STREAM_THUMBNAIL_WORKER_READ_TIMEOUT:5s}
 
   ccu:
-    enabled: ${STREAM_CCU_ENABLED:false}
+    enabled: ${STREAM_CCU_ENABLED:true}
+    active-window: ${STREAM_CCU_ACTIVE_WINDOW:30s}
+    key-safety-ttl: ${STREAM_CCU_KEY_SAFETY_TTL:120s}
+    closed-retention: ${STREAM_CCU_CLOSED_RETENTION:10m}
+    max-future-skew: ${STREAM_CCU_MAX_FUTURE_SKEW:5s}

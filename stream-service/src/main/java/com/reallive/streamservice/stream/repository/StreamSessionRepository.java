@@ -1,7 +1,6 @@
 package com.reallive.streamservice.stream.repository;
 
 import com.reallive.streamservice.stream.dto.StreamPresenceSessionSnapshot;
-import com.reallive.streamservice.stream.dto.StreamSessionStatusSnapshot;
 import com.reallive.streamservice.stream.entity.StreamSessionEntity;
 import com.reallive.streamservice.stream.entity.enums.StreamSessionStatus;
 import com.reallive.streamservice.stream.entity.enums.StreamVisibility;
@@ -10,7 +9,6 @@ import jakarta.persistence.LockModeType;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -28,13 +26,15 @@ public interface StreamSessionRepository extends JpaRepository<StreamSessionEnti
 
     @Query(
             """
-            SELECT NEW com.reallive.streamservice.stream.dto.StreamPresenceSessionSnapshot(s.id, s.ownerUserId)
+            SELECT NEW com.reallive.streamservice.stream.dto.StreamPresenceSessionSnapshot(
+                    s.id,
+                    s.ownerUserId,
+                    s.status)
             FROM StreamSessionEntity s
-            WHERE s.status IN :statuses
-            ORDER BY s.id ASC
+            WHERE s.id IN :sessionIds
             """)
-    Slice<StreamPresenceSessionSnapshot> findPresenceSessionsByStatusIn(
-            @Param("statuses") List<StreamSessionStatus> statuses, Pageable pageable);
+    List<StreamPresenceSessionSnapshot> findPresenceSnapshotsByIdIn(
+            @Param("sessionIds") Collection<UUID> sessionIds);
 
     @Query(
             """
@@ -52,15 +52,6 @@ public interface StreamSessionRepository extends JpaRepository<StreamSessionEnti
             """)
     List<StreamSessionEntity> findByStatusIn(
             @Param("statuses") Collection<StreamSessionStatus> statuses);
-
-    @Query(
-            """
-            SELECT NEW com.reallive.streamservice.stream.dto.StreamSessionStatusSnapshot(s.id, s.status)
-            FROM StreamSessionEntity s
-            WHERE s.id IN :sessionIds
-            """)
-    List<StreamSessionStatusSnapshot> findStatusSnapshotsByIdIn(
-            @Param("sessionIds") Collection<UUID> sessionIds);
 
     Optional<StreamSessionEntity> findByOwnerUserIdAndCreationRequestId(
             UUID ownerUserId, UUID creationRequestId);
