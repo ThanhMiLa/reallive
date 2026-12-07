@@ -201,3 +201,29 @@ python3 scripts/testing/streaming/stack.py down
 Dừng fixture server bằng Ctrl+C ở terminal 1. Không xóa volume/database của các service khác. JWKS/callback gọi trực tiếp Stream Service (`/stream/internal/api/media-events`, không cần token nội bộ) và vòng đời DB/service đồng bộ thật thuộc backend, không coi fixture là backend nghiệp vụ hoàn chỉnh.
 
 V6 owner smoke: setup/save → POST `/api/streams/me/stream-key` → current → save → POST cấp lại key. Không có polling operation hay idempotency header; credential chỉ có trong response POST. GET setup không trả key.
+
+## Benchmark A/B cô lập (Legacy Direct Origin vs OpenResty Edge CDN)
+
+Script [`benchmark_hls_edge.py`](benchmark_hls_edge.py) cùng [`benchmark_hls_viewer.js`](benchmark_hls_viewer.js) chạy Kịch bản 1 (Steady-State Concurrency + Origin Footprint) hoàn toàn cô lập khỏi backend Java/DB để đo mức giảm băng thông/request tới `media-server` (Origin), tỷ lệ Cache HIT tại `media-edge`, số HLS session trên MediaMTX và latency `p50/p95/p99`:
+
+```sh
+# Kiểm tra unit tests (không cần Docker)
+python3 -m unittest discover -s scripts/testing/streaming -p 'test_*.py' -v
+
+# Nếu test từ 500 VU trở lên trên macOS, tăng file descriptor limit trước
+ulimit -n 8192
+
+# Chạy smoke benchmark nhanh
+python3 scripts/testing/streaming/benchmark_hls_edge.py --modes both --vus 10 --warmup 5 --duration 15
+
+# Chạy benchmark chuẩn (50 và 200 VU, mỗi lượt 10s warm-up + 60s steady-state)
+python3 scripts/testing/streaming/benchmark_hls_edge.py --modes both --vus 50,200 --warmup 10 --duration 60
+```
+
+Yêu cầu: Docker đang chạy, `k6`, `ffmpeg`, `ffprobe`, `openssl`. Report JSON và Markdown lưu trong `.local/streaming/benchmarks/` (đã Git ignore, không chứa JWT hoặc `cdn_secret`).
+
+Quy ước số đo benchmark:
+- **Tính hợp lệ & đồng bộ clock (`validity`):** Mốc `[window_start, window_end)` chia sẻ qua handshake `k6 setup()`, mỗi container chuẩn hóa theo chính khoảng `[t0_mid, t1_mid]` của nó; drift vượt `--max-clock-drift-ms` (mặc định `1500ms`), stall vượt `--max-snapshot-ms` (`2000ms`), lỗi `k6`/`ffmpeg`/ingest, hoặc dữ liệu thiếu đều đánh dấu run là `INVALID` và không tính hệ số tiết kiệm A/B.
+- **Cohort & Bytes:** Các metric `k6` tính theo **thời điểm bắt đầu request** (`reqStart` trong `[T0, T1)`) và drain request chậm qua `gracefulStop`. `Steady Client Payload` đo tổng byte HTTP payload (kể cả chunked `.mp4` không có `Content-Length`), khác với `Origin/Edge Kernel TX` (`eth0` container wire bytes) và `full_run_wire_rx_bytes` (`data_received` toàn lượt gồm warm-up).
+- **Cache & Ước lượng Origin:** Tách riêng `Strict HIT` (`HIT`) và `Cache-Served` (`HIT + STALE + UPDATING`) trên mẫu số `total_reqs` (`N/A` nếu header coverage `< 95%`). `Est. Origin Fetches` suy diễn từ `X-Cache-Status` (gồm cả HTTP lỗi từ upstream), không phải access log trực tiếp của origin.
+- **Probe & Ingest:** Probe ở mode `legacy` được kick qua `/v3/hls/sessions/kick/{id}` và xác minh đã xóa trước khi đo; trạng thái `ingest` chỉ đại diện cho các mẫu kiểm tra định kỳ `~2s` và đầu/cuối cửa sổ.
