@@ -1,4 +1,5 @@
 local cjson = require("cjson.safe")
+local hosts = require("hosts")
 local http = require("resty.http")
 local resty_lock = require("resty.lock")
 local pkey = require("resty.openssl.pkey")
@@ -14,55 +15,6 @@ local BACKGROUND_INTERVAL_SEC = 240
 local FORCE_REFRESH_COOLDOWN_SEC = 15
 local FAILURE_BACKOFF_SEC = 10
 local HTTP_TIMEOUT_MS = 2000
-
-local function resolve_from_hosts_file(hostname)
-    local target = string.lower(hostname)
-    local file = io.open("/etc/hosts", "r")
-    if not file then
-        return nil
-    end
-    local resolved = nil
-    for line in file:lines() do
-        local cleaned = line:gsub("#.*$", "")
-        local ip, rest = cleaned:match("^%s*(%S+)%s+(.+)$")
-        if ip and rest and not ip:find(":") then
-            for alias in rest:gmatch("%S+") do
-                if string.lower(alias) == target then
-                    resolved = ip
-                    break
-                end
-            end
-        end
-        if resolved then
-            break
-        end
-    end
-    file:close()
-    return resolved
-end
-
-local function rewrite_url_with_hosts_fallback(raw_url)
-    local scheme, authority, path = raw_url:match("^(https?)://([^/]+)(.*)$")
-    if not scheme or not authority then
-        return raw_url, nil, nil
-    end
-    local host, port_part = authority:match("^([^:]+)(:%d+)$")
-    if not host then
-        host = authority
-        port_part = ""
-    end
-    if host:match("^%d+%.%d+%.%d+%.%d+$") then
-        return raw_url, nil, nil
-    end
-    local ip = resolve_from_hosts_file(host)
-    if not ip then
-        return raw_url, nil, nil
-    end
-    local host_header = host .. port_part
-    local rewritten = scheme .. "://" .. ip .. port_part .. (path ~= "" and path or "/")
-    local sni = (scheme == "https") and host or nil
-    return rewritten, host_header, sni
-end
 
 local function read_key_map(dict_key)
     local encoded = JWKS_DICT:get(dict_key)
@@ -99,7 +51,7 @@ local function fetch_and_store_jwks()
         return false, "jwks_unconfigured"
     end
 
-    local request_url, host_header, sni = rewrite_url_with_hosts_fallback(jwks_url)
+    local request_url, host_header, sni = hosts.rewrite_url_with_hosts_fallback(jwks_url)
     local client = http.new()
     client:set_timeout(HTTP_TIMEOUT_MS)
 

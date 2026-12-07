@@ -220,6 +220,208 @@ def verify_origin_keepalive_pool(state, net_name, jwks_url, cdn_secret, pid):
         origin_srv.shutdown()
 
 
+def verify_ccu_segment_heartbeats(state, net_name, jwks_url, cdn_secret, pid):
+    """Verify media-edge records only authenticated viewer segment fetches and flushes async batches."""
+    expected_auth = f"Bearer {cdn_secret}"
+    received_batches = []
+    batch_lock = threading.Lock()
+    collector_status = {"code": 200}
+
+    class MockOriginHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            if self.headers.get("Authorization") != expected_auth:
+                body = b"unauthorized"
+                self.send_response(401)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path.endswith("missing_seg99.mp4"):
+                body = b"not found"
+                self.send_response(404)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            body = b"#EXTM3U\n" if self.path.endswith(".m3u8") else b"fake-mp4-bytes"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.apple.mpegurl" if self.path.endswith(".m3u8") else "video/mp4")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_HEAD(self):
+            if self.headers.get("Authorization") != expected_auth:
+                self.send_response(401)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", "14")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    class HeartbeatCollectorHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            if self.path == "/stream/internal/api/viewer-heartbeats":
+                parsed = json.loads(raw.decode("utf-8"))
+                with batch_lock:
+                    received_batches.append({
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                        "body": parsed,
+                    })
+                code = collector_status["code"]
+                self.send_response(code)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    origin_srv = http.server.ThreadingHTTPServer(("0.0.0.0", 0), MockOriginHandler)
+    collector_srv = http.server.ThreadingHTTPServer(("0.0.0.0", 0), HeartbeatCollectorHandler)
+    origin_port = origin_srv.server_address[1]
+    collector_port = collector_srv.server_address[1]
+    threading.Thread(target=origin_srv.serve_forever, daemon=True).start()
+    threading.Thread(target=collector_srv.serve_forever, daemon=True).start()
+
+    ccu_edge_name = f"edge-test-ccu-{pid}"
+    try:
+        subprocess.run(
+            [
+                "docker", "run", "-d", "--rm",
+                "--name", ccu_edge_name,
+                "--network", net_name,
+                "--add-host=host.docker.internal:host-gateway",
+                "-p", "127.0.0.1:18900:8888",
+                "--tmpfs", "/var/cache/openresty/hls:size=32m,mode=0755,uid=65534,gid=65534",
+                "-e", f"STREAM_MEDIA_JWKS_URL={jwks_url}",
+                "-e", f"STREAM_MEDIA_ISSUER={fixture.ISSUER}",
+                "-e", f"STREAM_MEDIA_AUDIENCE={fixture.AUDIENCE}",
+                "-e", "MEDIA_EDGE_ALLOWED_ORIGINS=http://localhost:5173",
+                "-e", f"MEDIA_EDGE_CDN_SECRET={cdn_secret}",
+                "-e", f"MEDIA_ORIGIN_BASE_URL=http://host.docker.internal:{origin_port}",
+                "-e", "STREAM_CCU_ENABLED=true",
+                "-e", f"STREAM_VIEWER_HEARTBEAT_URL=http://host.docker.internal:{collector_port}/stream/internal/api/viewer-heartbeats",
+                "-e", "MEDIA_EDGE_CCU_FLUSH_INTERVAL_SEC=1",
+                "reallive-media-edge:test",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        wait_for(
+            lambda: request_http("http://127.0.0.1:18900/healthz")[0] == 200,
+            message="CCU test media-edge did not become ready",
+        )
+
+        base = "http://127.0.0.1:18900"
+        session_1 = str(uuid4())
+        session_2 = str(uuid4())
+        viewer_a = str(uuid4())
+        viewer_b = str(uuid4())
+        viewer_c = str(uuid4())
+
+        jwt_a_s1 = fixture.issue(state, "read", f"live/{session_1}", 300, subject=viewer_a)
+        jwt_b_s1 = fixture.issue(state, "read", f"live/{session_1}", 300, subject=viewer_b)
+        jwt_c_s2 = fixture.issue(state, "read", f"live/{session_2}", 300, subject=viewer_c)
+        jwt_worker_s1 = fixture.issue(state, "read", f"live/{session_1}", 300, subject="media-worker")
+
+        # 1. Non-segment endpoints, worker, HEAD, OPTIONS, and 401/403/404 must NOT emit heartbeats.
+        require(request_http(f"{base}/live/{session_1}/index.m3u8", token=jwt_a_s1)[0] == 200, "master failed")
+        require(request_http(f"{base}/live/{session_1}/video_stream.m3u8", token=jwt_a_s1)[0] == 200, "media pl failed")
+        require(request_http(f"{base}/live/{session_1}/video_init.mp4", token=jwt_a_s1)[0] == 200, "init failed")
+        require(request_http(f"{base}/live/{session_1}/video_seg0.mp4", token=jwt_worker_s1)[0] == 200, "worker seg failed")
+        require(request_http(f"{base}/live/{session_1}/video_seg0.mp4", method="HEAD", token=jwt_a_s1)[0] == 200, "HEAD failed")
+        require(request_http(f"{base}/live/{session_1}/video_seg0.mp4", method="OPTIONS", headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "authorization",
+        })[0] == 204, "OPTIONS failed")
+        require(request_http(f"{base}/live/{session_1}/video_seg0.mp4", token=None)[0] == 401, "401 expected")
+        require(request_http(f"{base}/live/{session_1}/video_seg0.mp4", token=jwt_c_s2)[0] == 403, "403 expected")
+        require(request_http(f"{base}/live/{session_1}/missing_seg99.mp4", token=jwt_a_s1)[0] == 404, "404 expected")
+
+        time.sleep(1.6)
+        with batch_lock:
+            require(len(received_batches) == 0, f"Unexpected heartbeats for non-viewer/non-segment calls: {received_batches}")
+
+        # 2. Viewer A hits MISS then token_cache HIT + seg2; Viewer B hits HIT; Viewer C watches session 2.
+        st1, h1, _ = request_http(f"{base}/live/{session_1}/video_seg1.mp4", token=jwt_a_s1)
+        st2, h2, _ = request_http(f"{base}/live/{session_1}/video_seg1.mp4", token=jwt_a_s1)
+        st3, _, _ = request_http(f"{base}/live/{session_1}/video_seg2.mp4", token=jwt_a_s1)
+        st4, h4, _ = request_http(f"{base}/live/{session_1}/video_seg1.mp4", token=jwt_b_s1)
+        st5, _, _ = request_http(f"{base}/live/{session_2}/video_seg1.mp4", token=jwt_c_s2)
+        require(st1 == 200 and h1.get("x-cache-status") == "MISS", f"Expected 200 MISS, got {st1} {h1}")
+        require(st2 == 200 and h2.get("x-cache-status") == "HIT", f"Expected 200 HIT, got {st2} {h2}")
+        require(st3 == 200 and st4 == 200 and h4.get("x-cache-status") == "HIT" and st5 == 200, "Segment fetches failed")
+
+        def all_three_viewers_flushed():
+            with batch_lock:
+                seen = {}
+                for batch in received_batches:
+                    headers = batch["headers"]
+                    require("authorization" not in headers, f"Heartbeat leaked Authorization header: {headers}")
+                    require("cookie" not in headers, f"Heartbeat leaked Cookie header: {headers}")
+                    body = batch["body"]
+                    require(isinstance(body.get("sentAtMs"), int) and body["sentAtMs"] > 1_700_000_000_000, f"Bad sentAtMs: {body}")
+                    for sess in body.get("sessions", []):
+                        sid = sess["sessionId"]
+                        for v in sess.get("viewers", []):
+                            require(isinstance(v.get("seenAtMs"), int) and v["seenAtMs"] > 1_700_000_000_000, f"Bad seenAtMs: {v}")
+                            seen.setdefault(sid, set()).add(v["userId"])
+                return seen if (
+                    seen.get(session_1) == {viewer_a, viewer_b}
+                    and seen.get(session_2) == {viewer_c}
+                ) else None
+
+        wait_for(all_three_viewers_flushed, timeout=6, message="Did not receive expected CCU segment heartbeats")
+
+        # 3. Verify token_cache fast-path HIT still reports viewer_a on a fresh flush window
+        with batch_lock:
+            received_batches.clear()
+        st_fast, h_fast, _ = request_http(f"{base}/live/{session_1}/video_seg1.mp4", token=jwt_a_s1)
+        require(st_fast == 200 and h_fast.get("x-cache-status") == "HIT", "Fast-path HIT failed")
+
+        def viewer_a_only_flushed():
+            with batch_lock:
+                if not received_batches:
+                    return None
+                obs = [
+                    (sess["sessionId"], v["userId"])
+                    for b in received_batches
+                    for sess in b["body"].get("sessions", [])
+                    for v in sess.get("viewers", [])
+                ]
+                return obs if obs == [(session_1, viewer_a)] else None
+
+        wait_for(viewer_a_only_flushed, timeout=6, message="token_cache fast-path HIT did not report viewer_a")
+
+        # 4. Backend 503 on heartbeat collector must NOT disrupt HLS playback
+        collector_status["code"] = 503
+        st_resilient, _, _ = request_http(f"{base}/live/{session_1}/video_seg2.mp4", token=jwt_b_s1)
+        require(st_resilient == 200, f"Playback failed when CCU collector returned 503: {st_resilient}")
+        time.sleep(1.3)
+        st_after_err, _, _ = request_http(f"{base}/live/{session_1}/video_seg2.mp4", token=jwt_b_s1)
+        require(st_after_err == 200, f"Playback failed after failed CCU flush: {st_after_err}")
+
+        print("PASS: ccu-segment-heartbeats-dedup-filtering-and-fault-isolation", flush=True)
+    finally:
+        subprocess.run(["docker", "rm", "-f", ccu_edge_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        origin_srv.shutdown()
+        collector_srv.shutdown()
+
+
 def run_suite():
     verify_wait_for_retries_transient_errors()
     require(shutil.which("docker"), "docker is required")
@@ -634,6 +836,9 @@ def run_suite():
             # 10. Upstream TCP keepalive pooling (10 MISSes -> 1 TCP connection to Origin)
             active_jwks["bytes"] = json.dumps(jwks_v1).encode()
             verify_origin_keepalive_pool(state, net_name, jwks_url, cdn_secret, pid)
+
+            # 11. Edge CCU segment heartbeat batching, filtering, token_cache sub, and 503 isolation
+            verify_ccu_segment_heartbeats(state, net_name, jwks_url, cdn_secret, pid)
             print("ALL MEDIA-EDGE E2E CHECKS PASSED", flush=True)
         finally:
             if ff:
