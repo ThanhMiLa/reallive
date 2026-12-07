@@ -15,7 +15,8 @@ services:
     environment:
       MTX_AUTHJWTJWKS: ${STREAM_MEDIA_JWKS_URL:?Set STREAM_MEDIA_JWKS_URL in .env}
       MTX_HLSCDNSECRET: ${STREAM_MEDIA_CDN_SECRET:?Set STREAM_MEDIA_CDN_SECRET in .env}
-      STREAM_MEDIA_CALLBACK_URL: ${STREAM_MEDIA_CALLBACK_URL:?Set STREAM_MEDIA_CALLBACK_URL in .env}
+      STREAM_MEDIA_KAFKA_BOOTSTRAP_SERVERS: ${STREAM_MEDIA_KAFKA_BOOTSTRAP_SERVERS:-kafka:19092}
+      STREAM_MEDIA_INGEST_TOPIC: ${STREAM_MEDIA_INGEST_TOPIC:-stream.media.ingest-events.v1}
       STREAM_MEDIA_STARTUP_CALLBACK_URL: ${STREAM_MEDIA_STARTUP_CALLBACK_URL:-http://host.docker.internal:8082/stream/internal/api/media/restore-ingest-paths}
     extra_hosts:
       - host.docker.internal:host-gateway
@@ -24,6 +25,9 @@ services:
       - "127.0.0.1:9997:9997"
     volumes:
       - ./media-server/config/mediamtx.yml:/mediamtx.yml:ro
+    networks:
+      - default
+      - data
     healthcheck:
       test:
         - CMD

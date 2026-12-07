@@ -1626,8 +1626,7 @@ def run_single_benchmark(
         origin_cmd.extend([
             "-e", f"MTX_AUTHJWTJWKS={jwks_url}",
             "-e", "STREAM_CCU_ENABLED=false",
-            "-e", "STREAM_MEDIA_CALLBACK_URL=",
-            "-e", "STREAM_VIEWER_CALLBACK_URL=",
+            "-e", "STREAM_MEDIA_KAFKA_BOOTSTRAP_SERVERS=",
             "-e", "STREAM_MEDIA_STARTUP_CALLBACK_URL=",
         ])
         if mode == "edge":
