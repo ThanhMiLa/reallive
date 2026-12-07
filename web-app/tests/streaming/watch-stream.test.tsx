@@ -730,4 +730,235 @@ describe('WatchStreamPage', () => {
     expect(mocks.access).toHaveBeenCalledTimes(1)
   })
 
+  it('silently rotates the Read JWT before expiry without destroying the HLS player', async () => {
+    vi.useFakeTimers()
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
+    try {
+      mocks.access
+        .mockResolvedValueOnce({
+          sessionId: SESSION_ID,
+          playbackUrl: `http://localhost:8898/live/${SESSION_ID}/index.m3u8`,
+          readToken: 'viewer-read-jwt-1',
+          readExpiresAt: '2026-11-07T11:05:00Z',
+        })
+        .mockResolvedValueOnce({
+          sessionId: SESSION_ID,
+          playbackUrl: `http://localhost:8898/live/${SESSION_ID}/index.m3u8`,
+          readToken: 'viewer-read-jwt-2',
+          readExpiresAt: '2026-11-07T11:10:00Z',
+        })
+
+      mount()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+      expect(mocks.hls).toHaveLength(1)
+      const hls = mocks.hls[0]
+      expect(hls.source).toBe(`http://localhost:8898/live/${SESSION_ID}/index.m3u8`)
+
+      const reqBefore = await hls.config.fetchSetup(
+        { url: `http://localhost:8898/live/${SESSION_ID}/video1_stream.m3u8` },
+        { headers: new Headers(), method: 'GET' },
+      )
+      expect(reqBefore.headers.get('Authorization')).toBe('Bearer viewer-read-jwt-1')
+
+      // Advance 240s (5m TTL minus 60s lead time, 0 jitter) to trigger silent refresh.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(240_000)
+      })
+      expect(mocks.access).toHaveBeenCalledTimes(2)
+      expect(hls.destroy).not.toHaveBeenCalled()
+
+      const reqAfter = await hls.config.fetchSetup(
+        { url: `http://localhost:8898/live/${SESSION_ID}/video1_seg42.mp4` },
+        { headers: new Headers(), method: 'GET' },
+      )
+      expect(reqAfter.headers.get('Authorization')).toBe('Bearer viewer-read-jwt-2')
+    } finally {
+      randomSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops silent refresh and notifies access error when viewer loses access (HTTP 403)', async () => {
+    vi.useFakeTimers()
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
+    try {
+      mocks.access
+        .mockResolvedValueOnce({
+          sessionId: SESSION_ID,
+          playbackUrl: `http://localhost:8898/live/${SESSION_ID}/index.m3u8`,
+          readToken: 'viewer-read-jwt-1',
+          readExpiresAt: '2026-11-07T11:05:00Z',
+        })
+        .mockRejectedValueOnce(makeHttpError(403))
+
+      mount()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+      expect(mocks.hls).toHaveLength(1)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(240_000)
+      })
+      expect(mocks.access).toHaveBeenCalledTimes(2)
+      expect(screen.getByRole('heading', { name: 'Stream unavailable' })).toBeTruthy()
+      expect(mocks.hls[0].destroy).toHaveBeenCalled()
+    } finally {
+      randomSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not fall through to retryMedia on repeated fatal 401 NETWORK_ERROR and does not resurrect refresh on visibilitychange', async () => {
+    vi.useFakeTimers()
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
+    try {
+      mount()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+      expect(mocks.hls).toHaveLength(1)
+      expect(mocks.access).toHaveBeenCalledTimes(1)
+
+      // First fatal 401 with NETWORK_ERROR triggers reactive renew once.
+      await act(async () => {
+        mocks.hls[0].handlers.error(null, {
+          fatal: true,
+          type: 'networkError',
+          response: { code: 401 },
+        })
+        await vi.advanceTimersByTimeAsync(100)
+      })
+      expect(mocks.access).toHaveBeenCalledTimes(2)
+      expect(mocks.hls).toHaveLength(2)
+
+      // Immediate second fatal 401 must fail terminally instead of falling into retryMedia().
+      await act(async () => {
+        mocks.hls[1].handlers.error(null, {
+          fatal: true,
+          type: 'networkError',
+          response: { code: 401 },
+        })
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      expect(mocks.access).toHaveBeenCalledTimes(2)
+      expect(screen.getByText('Stream playback unavailable. Check your connection and try again.')).toBeTruthy()
+
+      // Switching back to the tab after terminal failure must NOT resurrect silent refresh.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(360_000)
+        document.dispatchEvent(new Event('visibilitychange'))
+        await vi.advanceTimersByTimeAsync(100)
+      })
+      expect(mocks.access).toHaveBeenCalledTimes(2)
+    } finally {
+      randomSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('recovers silent JWT refresh after a transient 409 when metadata confirms the stream is LIVE', async () => {
+    vi.useFakeTimers()
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
+    try {
+      mocks.access
+        .mockResolvedValueOnce({
+          sessionId: SESSION_ID,
+          playbackUrl: `http://localhost:8898/live/${SESSION_ID}/index.m3u8`,
+          readToken: 'viewer-read-jwt-1',
+          readExpiresAt: '2026-11-07T11:05:00Z',
+        })
+        .mockRejectedValueOnce(makeHttpError(409))
+        .mockResolvedValueOnce({
+          sessionId: SESSION_ID,
+          playbackUrl: `http://localhost:8898/live/${SESSION_ID}/index.m3u8`,
+          readToken: 'viewer-read-jwt-2',
+          readExpiresAt: '2026-11-07T11:10:00Z',
+        })
+      mocks.metadata.mockResolvedValue(liveMetadata)
+
+      mount()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+      expect(mocks.hls).toHaveLength(1)
+      const hls = mocks.hls[0]
+
+      // Silent refresh hits 409 during brief OBS reconnect, then metadata confirms LIVE.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(240_000)
+      })
+      expect(mocks.access).toHaveBeenCalledTimes(2)
+      expect(hls.destroy).not.toHaveBeenCalled()
+
+      // Bounded 5s retry acquires the new Read JWT seamlessly without destroying the player.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000)
+      })
+      expect(mocks.access).toHaveBeenCalledTimes(3)
+      expect(hls.destroy).not.toHaveBeenCalled()
+
+      const reqAfter = await hls.config.fetchSetup(
+        { url: `http://localhost:8898/live/${SESSION_ID}/video1_seg43.mp4` },
+        { headers: new Headers(), method: 'GET' },
+      )
+      expect(reqAfter.headers.get('Authorization')).toBe('Bearer viewer-read-jwt-2')
+    } finally {
+      randomSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('bounds silent retries on repeated 409 while still allowing reactive 401 renew if stream is LIVE', async () => {
+    vi.useFakeTimers()
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
+    try {
+      mocks.access
+        .mockResolvedValueOnce({
+          sessionId: SESSION_ID,
+          playbackUrl: `http://localhost:8898/live/${SESSION_ID}/index.m3u8`,
+          readToken: 'viewer-read-jwt-1',
+          readExpiresAt: '2026-11-07T11:05:00Z',
+        })
+        .mockRejectedValueOnce(makeHttpError(409))
+        .mockRejectedValueOnce(makeHttpError(409))
+        .mockResolvedValueOnce({
+          sessionId: SESSION_ID,
+          playbackUrl: `http://localhost:8898/live/${SESSION_ID}/index.m3u8`,
+          readToken: 'viewer-read-jwt-recovered',
+          readExpiresAt: '2026-11-07T11:10:00Z',
+        })
+      mocks.metadata.mockResolvedValue(liveMetadata)
+
+      mount()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+      expect(mocks.hls).toHaveLength(1)
+
+      // Initial 409 + 1 bounded silent retry (which also returns 409) -> stops silent loop.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(240_000)
+        await vi.advanceTimersByTimeAsync(30_000)
+      })
+      expect(mocks.access).toHaveBeenCalledTimes(3)
+
+      // When old token eventually expires and Edge returns 401, reactive renew is NOT blocked.
+      await act(async () => {
+        mocks.hls[0].handlers.error(null, {
+          fatal: true,
+          type: 'networkError',
+          response: { code: 401 },
+        })
+        await vi.advanceTimersByTimeAsync(100)
+      })
+      expect(mocks.access).toHaveBeenCalledTimes(4)
+      expect(mocks.hls).toHaveLength(2)
+    } finally {
+      randomSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
 })

@@ -9,9 +9,12 @@ export interface SessionClock {
 
 export function getSessionElapsed(clock: SessionClock, now: number): number | null {
   const start = Date.parse(clock.startedAt ?? '')
+  const delta = Number.isFinite(clock.receivedAt) && clock.receivedAt > 0
+    ? Math.max(0, now - clock.receivedAt)
+    : 0
   const end = clock.endedAt
     ? Date.parse(clock.endedAt)
-    : Date.parse(clock.serverTime) + Math.max(0, now - clock.receivedAt)
+    : Date.parse(clock.serverTime) + delta
   return Number.isFinite(start) && Number.isFinite(end)
     ? Math.max(0, (end - start) / 1000)
     : null

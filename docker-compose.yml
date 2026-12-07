@@ -14,7 +14,7 @@ services:
     restart: unless-stopped
     environment:
       MTX_AUTHJWTJWKS: ${STREAM_MEDIA_JWKS_URL:?Set STREAM_MEDIA_JWKS_URL in .env}
-      MTX_HLSALLOWORIGINS: ${STREAM_MEDIA_ALLOWED_ORIGINS:?Set STREAM_MEDIA_ALLOWED_ORIGINS in .env}
+      MTX_HLSCDNSECRET: ${STREAM_MEDIA_CDN_SECRET:?Set STREAM_MEDIA_CDN_SECRET in .env}
       STREAM_MEDIA_CALLBACK_URL: ${STREAM_MEDIA_CALLBACK_URL:?Set STREAM_MEDIA_CALLBACK_URL in .env}
       STREAM_MEDIA_STARTUP_CALLBACK_URL: ${STREAM_MEDIA_STARTUP_CALLBACK_URL:-http://host.docker.internal:8082/stream/internal/api/media/restore-ingest-paths}
       STREAM_CCU_ENABLED: ${STREAM_CCU_ENABLED:-false}
@@ -24,7 +24,6 @@ services:
       - host.docker.internal:host-gateway
     ports:
       - "127.0.0.1:1935:1935"
-      - "127.0.0.1:8898:8888"
       - "127.0.0.1:9997:9997"
     volumes:
       - ./media-server/config/mediamtx.yml:/mediamtx.yml:ro
@@ -34,6 +33,35 @@ services:
         - python3
         - -c
         - 'import pathlib, socket; assert pathlib.Path("/tmp/media-startup-ready").is_file(); [socket.create_connection(("127.0.0.1", port), timeout=2).close() for port in (1935, 8888, 9997)]'
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  media-edge:
+    container_name: media-edge
+    image: reallive-media-edge:0.1.0
+    build:
+      context: ./media-edge
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      STREAM_MEDIA_JWKS_URL: ${STREAM_MEDIA_JWKS_URL:?Set STREAM_MEDIA_JWKS_URL in .env}
+      STREAM_MEDIA_ISSUER: ${STREAM_MEDIA_ISSUER:-reallive-stream}
+      STREAM_MEDIA_AUDIENCE: ${STREAM_MEDIA_AUDIENCE:-reallive-media}
+      MEDIA_EDGE_ALLOWED_ORIGINS: ${STREAM_MEDIA_ALLOWED_ORIGINS:?Set STREAM_MEDIA_ALLOWED_ORIGINS in .env}
+      MEDIA_EDGE_CDN_SECRET: ${STREAM_MEDIA_CDN_SECRET:?Set STREAM_MEDIA_CDN_SECRET in .env}
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    ports:
+      - "127.0.0.1:8898:8888"
+    tmpfs:
+      - /var/cache/openresty/hls:size=256m,mode=0755,uid=65534,gid=65534
+    depends_on:
+      media-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8888/healthz | grep -q ok"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -55,7 +83,7 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: "6379"
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
-      MEDIA_WORKER_MEDIAMTX_BASE_URL: http://media-server:8888
+      MEDIA_WORKER_HLS_EDGE_BASE_URL: http://media-edge:8888
       MEDIA_WORKER_TEMP_DIR: /var/lib/media-worker/tmp
       MEDIA_WORKER_FFMPEG_PATH: ffmpeg
       MEDIA_WORKER_FFPROBE_PATH: ffprobe
@@ -68,7 +96,7 @@ services:
     depends_on:
       redis:
         condition: service_healthy
-      media-server:
+      media-edge:
         condition: service_healthy
     healthcheck:
       test:

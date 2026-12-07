@@ -2,13 +2,17 @@
 
 ## 1. Giới thiệu và Hướng dẫn sử dụng
 
-Hệ thống cho phép streamer phát trực tiếp từ **OBS** tới **MediaMTX** qua RTMP/RTMPS bằng một **Stream Key cố định theo kênh** và người xem xem trực tiếp trên **React + hls.js** qua HLS. **Stream Service** quản lý cấu hình kênh (`channel_stream_configs`), vòng đời credential (`channel_stream_credentials`), hàng đợi điều phối media (`stream_media_operations`), vòng đời phiên phát (`stream_sessions`), kiểm tra quyền nghiệp vụ và cấp/ký JWT bằng khóa RSA; **MediaMTX 1.21.2** tự xác thực JWT qua JWKS và chuyển tiếp media nội bộ từ path ingest sang path playback bằng RTMP pull (không transcoding).
+Hệ thống cho phép streamer phát trực tiếp từ **OBS** tới **MediaMTX 1.21.2 Origin** (`media-server`) qua RTMP/RTMPS bằng một **Stream Key cố định theo kênh**, và phân phối HLS fMP4 cho **React + hls.js** cũng như **`media-worker`** thông qua tầng **Self-hosted Edge Caching Proxy (`media-edge` — OpenResty: Nginx + LuaJIT)**. **Stream Service** quản lý cấu hình kênh (`channel_stream_configs`), vòng đời credential (`channel_stream_credentials`), vòng đời phiên phát (`stream_sessions`), kiểm tra quyền nghiệp vụ và cấp/ký JWT bằng khóa RSA; **MediaMTX Origin** xác thực Publish/Relay JWT qua JWKS và chạy ở chế độ CDN Origin Shield (`hlsCDNSecret`, đóng port `:8888` khỏi host); **`media-edge`** tự xác thực Viewer/Worker Read JWT qua JWKS trên mọi request `.m3u8`/`.mp4` và phục vụ phân tầng cache trong RAM (`tmpfs`).
 
 ```text
-Luồng video:   [OBS] -- RTMP/RTMPS (ingest/{ingestKeyId}) --> [MediaMTX RTMP pull -> live/{sessionId}] -- HLS --> [React + hls.js]
+Luồng video:   [OBS] -- RTMP/RTMPS (ingest/{ingestKeyId}) --> [MediaMTX Origin (private :8888) RTMP pull -> live/{sessionId}]
+                                                                       ▲ (HLS + Bearer hlsCDNSecret, chỉ khi Cache MISS)
+                                                              [media-edge (OpenResty :8898)]
+                                                                       ▲ (HLS + Bearer ReadJWT, verify cả 4 bước)
+                                                       [React + hls.js] & [media-worker]
 Luồng API:     [React UI] --> [API Gateway] --> [Stream Service] --> [PostgreSQL / Redis]
-Media <-> BE:  [MediaMTX ingest hook] -- POST /stream/internal/api/media-events (X-Internal-Token) --> [Stream Service]
-               [Stream Service Worker / Reconciler] -- Control API (ensure/delete path, kick conn) --> [MediaMTX]
+Media <-> BE:  [MediaMTX ingest hook] -- POST /stream/internal/api/media-events --> [Stream Service]
+               [Stream Service] -- Control API (:9997) --> [MediaMTX Origin]
 ```
 
 ### Hướng dẫn livestream từng bước
@@ -129,12 +133,13 @@ sequenceDiagram
     participant UC as Channel Service
     participant DB as PostgreSQL
     participant P as Player (hls.js)
-    participant MTX as MediaMTX
+    participant E as media-edge (OpenResty)
+    participant MTX as MediaMTX Origin
 
     V->>GW: GET /stream/api/streams/{sessionId}
     GW->>SS: Forward request
     SS->>DB: Đọc metadata & status của session
-    SS-->>V: Trả metadata (status, title, CCU) — chưa cấp token
+    SS-->>V: Trả metadata (status, title, serverTime, CCU) — chưa cấp token
 
     alt Status == LIVE và cần mở player
         V->>GW: POST /stream/api/streams/{sessionId}/playback-access
@@ -142,27 +147,41 @@ sequenceDiagram
         SS->>UC: Kiểm tra quyền xem kênh (không bị ban)
         SS->>DB: Lock/recheck session PUBLIC + LIVE
         SS->>SS: Ký Read JWT (quyền read duy nhất path live/{sessionId}, TTL 5m#59; không đọc được ingest/*)
-        SS-->>V: Trả playbackUrl (/live/{sessionId}/index.m3u8) + Read JWT (Cache-Control: no-store)
+        SS-->>V: Trả playbackUrl (media-edge /live/{sessionId}/index.m3u8) + Read JWT + readExpiresAt (Cache-Control: no-store)
 
-        P->>MTX: GET /live/{sessionId}/index.m3u8 + Authorization: Bearer {ReadJWT}
-        MTX->>MTX: Verify Read JWT qua JWKS & phục vụ HLS từ nguồn pull nội bộ#59; kích hoạt runOnRead/runOnUnread (viewer_hook)
-        MTX-->>P: Trả playlist .m3u8
+        P->>E: GET /live/{sessionId}/index.m3u8 + Authorization: Bearer {ReadJWT}
+        E->>E: CORS + Lua verify RS256/JWKS (exp, iss, aud, mediamtx_permissions)
+        alt Cache MISS tại Edge
+            E->>MTX: GET /live/{sessionId}/index.m3u8 + Authorization: Bearer {hlsCDNSecret}
+            MTX-->>E: 200 OK (playlist sạch không ?session=)
+            E->>E: Lưu RAM tmpfs (TTL 3s)
+        end
+        E-->>P: Trả master playlist (Cache-Control: no-store, X-Cache-Status)
 
-        par Luồng phát video HLS
+        par Luồng phát video HLS (verify RS256 trên mọi bước)
             loop Liên tục khi đang xem
-                P->>MTX: GET playlist & segment fMP4
-                MTX-->>P: Dữ liệu media
+                P->>E: GET *_stream.m3u8 (TTL 1s), *_init.mp4 & *_seg*.mp4 (TTL 60s) + Bearer {ReadJWT}
+                E->>E: Verify JWT trước cache + proxy_cache_lock (gom request đồng thời về Origin)
+                E-->>P: Trả playlist/segment từ RAM Edge (MISS kéo 1 lần từ Origin)
+            end
+        and Gia hạn ngầm Read JWT (Silent Token Refresh)
+            loop Trước readExpiresAt ~45–60s (+ jitter) hoặc khi quay lại tab
+                P->>GW: POST /stream/api/streams/{sessionId}/playback-access
+                GW->>SS: Kiểm tra lại quyền xem & trạng thái LIVE
+                SS-->>P: Cấp Read JWT mới (cập nhật token in-place, không hls.destroy)
             end
         and Luồng đồng bộ trạng thái & tự phục hồi lỗi tạm thời
             loop Mỗi 3s khi tab hiển thị (hoặc ngay khi player lỗi HLS tạm thời)
                 V->>SS: GET /stream/api/streams/{sessionId}
-                SS-->>V: Status, serverTime, CCU mới (nếu vừa LIVE lại thì xin playback-access mới)
+                SS-->>V: Status, serverTime mới (nếu vừa LIVE lại thì mở lại player)
             end
         end
     else Status là RECONNECTING / ENDED
         Note over V: Đóng player hiện tại, hiển thị trạng thái chờ nối lại hoặc đã kết thúc#59; không xin Read JWT
     end
 ```
+
+> **Lưu ý về CCU trong kiến trúc Edge CDN:** Khi chuyển `media-server` sang chế độ CDN Origin (`hlsCDNSecret`), MediaMTX chỉ nhìn thấy một phiên `isCDN: true` dùng chung cho `media-edge` thay vì từng `hlsSession` riêng lẻ của từng viewer. Vì vậy `STREAM_CCU_ENABLED` tạm đặt `false` trong đợt chuyển đổi sang `media-edge` và sẽ được thiết kế lại tách khỏi MediaMTX Origin ở bước tiếp theo.
 
 ---
 
@@ -214,17 +233,18 @@ sequenceDiagram
 
 ## 5. Cơ chế bảo mật
 
-1. **Xác thực chữ ký bất đối xứng RS256 & JWKS**:
-   - **Stream Service** giữ private key RS256 (`STREAM_MEDIA_PRIVATE_KEY_BASE64`, tối thiểu 2048-bit) để ký mọi Media JWT và công bố public key tại `GET /stream/api/media/jwks`. Khóa RSA và khóa AES phải giữ ổn định qua các lần deploy (thay khóa là thao tác vận hành riêng).
-   - **MediaMTX** tự tải và cache public key từ JWKS; không lưu private key hay secret mã hóa trong container media.
+1. **Xác thực chữ ký bất đối xứng RS256 & JWKS (tại cả Origin & Edge)**:
+   - **Stream Service** giữ private key RS256 (`STREAM_MEDIA_PRIVATE_KEY_BASE64`, tối thiểu 2048-bit) để ký mọi Media JWT và công bố public key tại `GET /stream/internal/api/media/jwks`. Khóa RSA và khóa AES phải giữ ổn định qua các lần deploy (thay khóa là thao tác vận hành riêng).
+   - **MediaMTX Origin** tự tải public key từ JWKS để xác thực `Publish JWT` (RTMP ingest) và `Relay Read JWT` (RTMP pull nội bộ); không lưu private key trong container.
+   - **`media-edge` (OpenResty + LuaJIT)** tải và cache RSA public key từ JWKS trong `lua_shared_dict` (TTL 5m, stale fallback 15m, atomic eviction khi xoay/thu hồi key, cooldown 15s chống spam `kid` lạ) để xác thực **Viewer & Worker Read JWT trên cả 4 công đoạn HLS** (`index.m3u8`, `*_stream.m3u8`, `*_init.mp4`, `*_seg*.mp4`) **trước** khi tra RAM cache.
 2. **Mã hóa Stream Key & Relay Credential tại DB (`AES-256-GCM`)**:
    - `Publish JWT` (của OBS) và `Relay Read JWT` (nội bộ để `live/{sessionId}` kéo RTMP từ `ingest/{ingestKeyId}`) **không có `exp`** và dùng lại cho tới khi reset key hoặc bị block.
    - Cả hai token được mã hóa bằng **AES-256-GCM** (`STREAM_MEDIA_CREDENTIAL_ENCRYPTION_KEY`) trong bảng `channel_stream_credentials` để `GET /me/setup` trả lại đúng chuỗi key cho owner mà không lưu plaintext JWT trong DB.
-3. **Tách biệt đường dẫn Ingest & Playback + Giới hạn quyền từng loại JWT**:
+3. **Tách biệt đường dẫn Ingest & Playback + Origin Shield (`hlsCDNSecret`)**:
    - **Publish JWT**: chỉ có quyền `action: publish` trên đúng `ingest/{ingestKeyId}` (`Server URL` có suffix `/ingest`, Stream Key là `{ingestKeyId}?token={PublishJWT}`).
    - **Relay Read JWT**: chỉ có quyền `action: read` trên `ingest/{ingestKeyId}` (`sub = relay-internal`), chỉ dùng nội bộ giữa MediaMTX playback source và ingest path; **không bao giờ** trả về frontend hoặc ghi vào log.
-   - **Viewer / Worker Read JWT**: chỉ có quyền `action: read` trên đúng playback path `live/{sessionId}`, `TTL 5 phút`, không thể dùng để đọc `ingest/*` hoặc session khác.
-   - **Control API JWT**: chỉ có quyền `action: api`, `TTL 5 phút`, chỉ cấp cho Stream Service và `viewer_hook.py` (mount file read-only).
+   - **Viewer / Worker Read JWT**: chỉ có quyền `action: read` trên đúng playback path `live/{sessionId}`, `TTL 5 phút`, được `media-edge` xác thực trên từng request HLS. `media-edge` chỉ mở whitelist `^/live/<lowercase-uuid>/...` (chặn `404` toàn bộ `/ingest/*`, `/v3/*`, UUID chữ hoa, `%0a`).
+   - **Origin Shield (`STREAM_MEDIA_CDN_SECRET`)**: cổng HLS `:8888` của `media-server` không publish ra host; chỉ duy nhất `media-edge` gắn `Authorization: Bearer <MTX_HLSCDNSECRET>` (sau khi gỡ Viewer JWT và Cookie) khi kéo từ Origin. `media-edge` ẩn `Cache-Control`/`Vary` của Origin và trả `Cache-Control: no-store` về trình duyệt để đảm bảo trình duyệt luôn kiểm tra JWT qua Edge; CORS (`OPTIONS` 204 & `Access-Control-Allow-Origin` trên cả `401`/`403`) xử lý tại `media-edge`.
 4. **Whitelist path trên MediaMTX (`paths: {}`) & Chống chiếm luồng**:
    - MediaMTX cấu hình `paths: {}` (không có catch-all) và `overridePublisher: false`. Không tồn tại exact path hoặc đang có OBS phát hợp lệ thì kết nối RTMP thứ hai bị từ chối ngay.
    - Hook `runOnOnline`/`runOnOffline` chỉ bật trên `ingest/*`; `runOnRead`/`runOnUnread` chỉ bật trên `live/*`, tránh vòng lặp tạo session và đếm nhầm CCU từ kết nối relay kỹ thuật.

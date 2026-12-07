@@ -119,4 +119,4 @@ stream:
     worker-read-timeout: ${STREAM_THUMBNAIL_WORKER_READ_TIMEOUT:5s}
 
   ccu:
-    enabled: ${STREAM_CCU_ENABLED:true}
+    enabled: ${STREAM_CCU_ENABLED:false}

@@ -27,10 +27,10 @@ def fetch(url, token=None):
     headers = {'Authorization': 'Bearer ' + token} if token else {}
     try:
         with urlopen(Request(url, headers=headers), timeout=30) as response:
-            return response.status, response.read(), response.geturl()
+            return response.status, response.read(), response.geturl(), dict(response.headers)
     except HTTPError as error:
         with error:
-            return error.code, b'', url
+            return error.code, b'', url, dict(error.headers)
 
 
 def media_url(base, reference, path, media_origin):
@@ -77,9 +77,13 @@ def inspect(session_id, state, output, backend_client=None):
         require(status == 200 and source and source.get('online'), 'Requested media source is not online')
         report['source'] = media.safe_source(source)
         report['withoutReadTokenHttp'] = fetch(playback)[0]
-        status, master, master_url = fetch(playback, token)
+        require(report['withoutReadTokenHttp'] in (401, 403), 'Unauthenticated playback was not rejected')
+        status, master, master_url, master_headers = fetch(playback, token)
         require(status == 200 and master.startswith(b'#EXTM3U'), 'Cannot load authenticated HLS master playlist')
+        require(b'?session=' not in master, 'Master playlist unexpectedly contained origin ?session=')
         report['masterPlaylistHttp'] = status
+        report['masterCacheStatus'] = master_headers.get('X-Cache-Status')
+        report['masterCacheControl'] = master_headers.get('Cache-Control')
         variants = [line.strip() for line in master.decode().splitlines() if line.strip() and not line.startswith('#')]
         variants += re.findall(r'#EXT-X-MEDIA:[^\n]*URI="([^"]+)"', master.decode())
         require(bool(variants), 'Master playlist has no renditions')
@@ -89,15 +93,16 @@ def inspect(session_id, state, output, backend_client=None):
 
         for index, variant in enumerate(dict.fromkeys(variants)):
             playlist_url = media_url(master_url, variant, path, media_origin)
-            status, playlist, effective_url = fetch(playlist_url, token)
+            status, playlist, effective_url, pl_headers = fetch(playlist_url, token)
             require(status == 200, 'Cannot load HLS rendition playlist')
             text = playlist.decode()
+            require('?session=' not in text, 'Media playlist unexpectedly contained origin ?session=')
             initialization = re.search(r'#EXT-X-MAP:URI="([^"]+)"', text)
             segments = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith('#')]
             sequence = re.search(r'#EXT-X-MEDIA-SEQUENCE:(\d+)', text)
             require(initialization is not None and bool(segments), 'No fMP4 init or segment in rendition')
-            init_status, init, _ = fetch(media_url(effective_url, initialization.group(1), path, media_origin), token)
-            segment_status, segment, _ = fetch(media_url(effective_url, segments[-1], path, media_origin), token)
+            init_status, init, _, init_headers = fetch(media_url(effective_url, initialization.group(1), path, media_origin), token)
+            segment_status, segment, _, seg_headers = fetch(media_url(effective_url, segments[-1], path, media_origin), token)
             require(init_status == segment_status == 200 and init and segment, 'Cannot download HLS init/segment')
             fragment = output / ('rendition-' + str(index) + '.mp4')
             fragment.write_bytes(init + segment)
@@ -107,7 +112,9 @@ def inspect(session_id, state, output, backend_client=None):
             require(probe.returncode == 0, 'Downloaded media probe failed')
             streams = json.loads(probe.stdout)['streams']
             ffmpeg('-i', fragment, '-f', 'null', '-')
-            detail = {'playlistHttp': status, 'initHttp': init_status, 'segmentHttp': segment_status,
+            detail = {'playlistHttp': status, 'playlistCacheStatus': pl_headers.get('X-Cache-Status'),
+                      'initHttp': init_status, 'initCacheStatus': init_headers.get('X-Cache-Status'),
+                      'segmentHttp': segment_status, 'segmentCacheStatus': seg_headers.get('X-Cache-Status'),
                       'initBytes': len(init), 'segmentBytes': len(segment),
                       'segmentExtension': Path(urlsplit(segments[-1]).path).suffix,
                       'mediaSequence': int(sequence.group(1)) if sequence else None,
@@ -141,7 +148,7 @@ def inspect(session_id, state, output, backend_client=None):
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
             time.sleep(1)
-            status, updated, _ = fetch(first_playlist[0], token)
+            status, updated, _, _ = fetch(first_playlist[0], token)
             match = re.search(rb'#EXT-X-MEDIA-SEQUENCE:(\d+)', updated)
             segments = [line.strip() for line in updated.decode().splitlines() if line.strip() and not line.startswith('#')]
             after = {'mediaSequence': int(match.group(1)) if match else None,
