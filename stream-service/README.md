@@ -33,7 +33,7 @@ The development profile defaults to `http://localhost:8082/stream`, PostgreSQL a
 ./mvnw spring-boot:run -Dspring-boot.run.profiles=dev
 ```
 
-`application-dev.yaml` includes the database, JPA/Flyway, Redis, Kafka producer, access-token cookie and downstream service settings. Flyway is enabled and Hibernate validates the schema. Migrations V1–V6 under `src/main/resources/db/migration` maintain the schema. V4 adds thumbnail scheduling; V6 reduces the streaming model to channel settings, sessions and status history. V5 is retained as migration history.
+`application-dev.yaml` includes the database, JPA/Flyway, Redis, Kafka admin/consumer/producer, access-token cookie and downstream service settings. Flyway is enabled and Hibernate validates the schema. Migrations V1–V6 under `src/main/resources/db/migration` maintain the schema. V4 adds thumbnail scheduling; V6 reduces the streaming model to channel settings, sessions and status history. V5 is retained as migration history.
 
 ## Validation
 
@@ -43,7 +43,7 @@ The development profile defaults to `http://localhost:8082/stream`, PostgreSQL a
 
 Tests use H2 for HTTP/application checks and isolated PostgreSQL 17 Testcontainers for Flyway, persistence and concurrency checks. Docker is required. Redis authorities are mocked; test media keys are generated in memory, so application credentials are not required. The real-MediaMTX integration tests (`MediaMtxAuthenticationIT`, `StreamProvisioningMediaIT`, `StreamViewerPresenceMediaIT`) are opt-in as described below.
 
-## Synchronous persistent stream keys (V6)
+## Persistent stream keys and asynchronous Kafka ingest (V6)
 
 See [architecture and workflow](../docs/architecture/Streaming%20Architecture%20and%20Flow.md).
 
@@ -51,7 +51,7 @@ See [architecture and workflow](../docs/architecture/Streaming%20Architecture%20
 - GET `/stream/api/streams/me/setup`: lazy DRAFT settings, never returns credentials. PUT saves title/category and updates the active session, without issuing a key.
 - POST `/stream/api/streams/me/stream-key`: synchronously closes the previous broadcast, kicks the old publisher, deletes the old ingest and creates a new ingest. Returns `200` with `channelId`, `serverUrl`, `streamKey` once. No idempotency header or operation polling. A later call always replaces the key.
 - Copying the key or leaving the manager clears its local UI state. GET/Save/reload never return a previous key. Keys already configured in OBS continue working across sessions until replacement.
-- Media callbacks POST `/stream/internal/api/media-events` process ONLINE/OFFLINE synchronously and return `200` APPLIED/IGNORED. OBS Start creates LIVE only after playback is ready; Stop starts a 60s grace. The reconnect scheduler expires sessions directly.
+- Media ingest lifecycle events (`ONLINE`/`OFFLINE`) are published asynchronously by `media-server`'s `media_hook.py` directly to Kafka topic `stream.media.ingest-events.v1` (key = `ingestKeyId`). `MediaIngestEventConsumer` validates records against the `media-ingest-event.v1.json` contract, commits offsets per record (`ack-mode: record`), and calls `StreamMediaLifecycleServiceImpl.onOnline()` / `onOffline()`. Invalid payloads go directly to `stream.media.ingest-events.v1.dlt`; transient errors retry twice (1s backoff) before moving to DLT. OBS Start creates LIVE only after playback is ready; Stop starts a 60s grace. The reconnect scheduler expires sessions directly.
 - Three business tables: channel_stream_configs, stream_sessions, stream_status_history. No credential/token persistence, operation queue, media recovery worker, runtime-state table, advisory lock or lease. Config row locks precede session locks and remain held through bounded Control API calls.
 - RSA keys must remain stable. Configure `STREAM_MEDIA_PRIVATE_KEY_BASE64`, `STREAM_MEDIA_PUBLIC_KEY_BASE64`, RTMP/HLS/Control URLs. AES credential encryption is no longer required.
 - Media errors return immediately; DB rollback cannot undo media changes. Interrupted key replacement may require a fresh key request or manual path cleanup. MediaMTX startup restores existing active ingest paths through the callback below; it does not recover other interrupted lifecycle operations.

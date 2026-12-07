@@ -11,7 +11,7 @@ Luồng video:   [OBS] -- RTMP/RTMPS (ingest/{ingestKeyId}) --> [MediaMTX Origin
                                                                        ▲ (HLS + Bearer ReadJWT, verify cả 4 bước)
                                                        [React + hls.js] & [media-worker]
 Luồng API:     [React UI] --> [API Gateway] --> [Stream Service] --> [PostgreSQL / Redis]
-Media <-> BE:  [MediaMTX ingest hook] -- POST /stream/internal/api/media-events --> [Stream Service]
+Media <-> BE:  [MediaMTX ingest hook] -- Kafka (stream.media.ingest-events.v1) --> [Stream Service]
                [Stream Service] -- Control API (:9997) --> [MediaMTX Origin]
 ```
 
@@ -87,31 +87,39 @@ sequenceDiagram
     participant OBS as OBS
     participant MTX as MediaMTX
     participant Hook as media_hook.py
-    participant SS as Stream Service API
-    participant W as Operation Worker
+    participant K as Kafka
+    participant C as Stream Service Consumer
     participant UC as User / Channel Service
     participant DB as PostgreSQL
+    participant SS as Stream Service API
     participant UI as Stream Manager
 
     OBS->>MTX: RTMP Publish ingest/{ingestKeyId}?token={PublishJWT}
-    MTX->>MTX: Kiểm tra exact path tồn tại & verify Publish JWT (no exp) qua JWKS
+    MTX->>MTX: Kiểm tra exact path tồn tại & verify Publish JWT (không exp) qua JWKS
     MTX-->>OBS: RTMP NetStream.Publish.Start (chấp nhận phát)
     MTX->>Hook: Kích hoạt runOnOnline (chỉ bật trên ingest/*)
-    Hook->>SS: POST /stream/internal/api/media-events (X-Internal-Token, ONLINE, ingest/{ingestKeyId}, sourceId)
-    SS->>DB: Dedup theo eventId, ghi op PROCESS_ONLINE, đánh thức worker
-    SS-->>Hook: 202 Accepted
+    Hook->>K: Publish ONLINE (topic: stream.media.ingest-events.v1, key: ingestKeyId, schemaVersion: 1, acks: all)
+    K-->>Hook: Broker ACK (hook thoát ngay, không chờ Stream Service)
 
-    W->>DB: Đọc snapshot & chọn op PROCESS_ONLINE (lease 60s)
-    W->>MTX: GET ingest/{ingestKeyId} (xác nhận sourceId còn online & runtime generation hợp lệ)
-    W->>UC: Hậu kiểm eligibility User / Channel ACTIVE (ngoài DB tx)
+    K->>C: Giao record theo thứ tự partition (group: stream.media-ingest.v1)
+    C->>C: Parse & validate MediaIngestEventMessage (khớp key = ingestKeyId)
+    C->>DB: Đọc snapshot channel_stream_configs theo ingestKeyId
+    C->>UC: Hậu kiểm User / Channel ACTIVE & Category hợp lệ (ngoài DB tx)
 
-    alt Key bị thu hồi / generation cũ / không hợp lệ nghiệp vụ
-        Note over W,MTX: Lỗi nghiệp vụ: chuyển config BLOCKED (hoặc bỏ qua nếu key cũ), kick đúng sourceId, deletePath ingest
-    else Hợp lệ & nguồn đang online
-        W->>DB: Lock config -> session: cấp/tái sử dụng candidateSessionId hoặc lấy session RECONNECTING trong hạn 60s
-        W->>MTX: ensurePlaybackPath(live/{sessionId}, source=rtmp://127.0.0.1:1935/ingest/{ingestKeyId}?token={RelayReadJWT}, runOnOnline="", runOnOffline="")
-        W->>MTX: Xác nhận live/{sessionId} online & nguồn ingest vẫn là sourceId đã kiểm tra
-        W->>DB: Lock config & session, recheck generation/revision & end_requested -> ghi LIVE (/live/{sessionId}/index.m3u8) + status history
+    alt Không đủ điều kiện nghiệp vụ (ELIGIBILITY / ACCESS_DENIED)
+        C->>DB: Lock config & session (FOR UPDATE), đối chiếu sourceId đang online
+        C->>MTX: Đóng playback cũ (nếu có), kick sourceId, deleteIngestPath(ingest/{ingestKeyId})
+        C->>DB: Chốt session cũ ENDED (nếu có), chuyển config BLOCKED & xóa currentIngestKeyId
+    else Hợp lệ & config ACTIVE
+        C->>DB: Mở tx, lock config -> session (FOR UPDATE), dedup theo mediaEventId
+        C->>MTX: GET ingest/{ingestKeyId} (xác nhận sourceId & sourceType đang online)
+        opt Có session cũ đang LIVE khác sourceId hoặc RECONNECTING quá hạn 60s
+            C->>MTX: closePlaybackPathAndVerify(oldSessionId)
+            C->>DB: Chốt session cũ ENDED
+        end
+        C->>MTX: ensurePlaybackPath(live/{sessionId}, source=rtmp://127.0.0.1:1935/ingest/{ingestKeyId}?token={RelayReadJWT}, runOnOnline="", runOnOffline="")
+        C->>MTX: awaitPlayback(live/{sessionId}) & kiểm tra lại ingest/{ingestKeyId} vẫn khớp sourceId
+        C->>DB: Tạo session mới (hoặc nối lại RECONNECTING trong hạn 60s) -> lưu LIVE (/live/{sessionId}/index.m3u8) + stream_status_history
     end
 
     loop Polling mỗi 3s khi tab hiển thị (kể cả khi chưa có session)
@@ -119,6 +127,11 @@ sequenceDiagram
         SS-->>UI: Trả session LIVE -> tự mở Preview (live/{sessionId}), Chat & CCU
     end
 ```
+
+> **Cơ chế bất đồng bộ qua Kafka & phạm vi hiện tại:**
+> - **Giữ thứ tự theo kênh & retry phía hook**: `media_hook.py` gắn Kafka key là `ingestKeyId` để mọi sự kiện `ONLINE`/`OFFLINE` của cùng một kênh đi vào cùng partition (xử lý tuần tự). Nếu broker tạm lỗi, hook thử lại tối đa `3` lần trong deadline `10s` với cùng `eventId` (đã loại bỏ hoàn toàn HTTP endpoint `POST /stream/internal/api/media-events`).
+> - **Consumer & Dead-Letter Topic (`stream.media.ingest-events.v1.dlt`)**: `MediaIngestEventConsumer` (`ack-mode: record`, `enable-auto-commit: false`) chuyển tiếp event vào `StreamMediaLifecycleServiceImpl.onOnline()` / `onOffline()` (dedup theo `mediaEventId` trong `stream_status_history`). Payload sai contract hoặc lệch key (`STREAM_REQUEST_INVALID`) được đẩy thẳng sang `.dlt`; lỗi tạm thời (MediaMTX Control API / DB) thử lại tối đa `2` lần (`backoff 1s`) trước khi vào `.dlt`.
+> - **Phạm vi (Happy Path)**: Giai đoạn này tách ranh giới giao tiếp sang Kafka bất đồng bộ; các cơ chế đối soát nâng cao (Reconciliation Scheduler DB ↔ MediaMTX khi rớt/vào DLT, hoặc dọn orphan playback path khi lỗi giữa tx) được tách sang phase tiếp theo.
 
 ---
 
@@ -193,6 +206,7 @@ sequenceDiagram
     participant OBS as OBS
     participant MTX as MediaMTX
     participant Hook as media_hook.py
+    participant K as Kafka
     participant SS as Stream Service API
     participant W as Operation Worker / Reconciler
     participant Sched as ReconnectScheduler
@@ -201,11 +215,11 @@ sequenceDiagram
 
     OBS--xMTX: Ngắt kết nối RTMP trên ingest/{ingestKeyId} (Stop Streaming hoặc rớt mạng)
     MTX->>Hook: Kích hoạt runOnOffline
-    Hook->>SS: POST /stream/internal/api/media-events (X-Internal-Token, OFFLINE, ingest/{ingestKeyId}, sourceId)
-    SS->>DB: Dedup theo eventId, ghi op PROCESS_OFFLINE
-    SS-->>Hook: 202 Accepted
+    Hook->>K: Publish OFFLINE (topic: stream.media.ingest-events.v1, key: ingestKeyId, acks: all)
+    K-->>Hook: Broker ACK
+    K->>SS: Giao event cho MediaIngestEventConsumer
 
-    W->>DB: Claim op PROCESS_OFFLINE
+    W->>DB: Claim & xử lý OFFLINE
     W->>DB: Lock config & session: đối chiếu đúng sourceId (không để OFFLINE cũ ngắt nguồn mới)
     W->>MTX: deletePlaybackPath(live/{sessionId}) (ngăn relay cũ tự pull nguồn mới ngoài kiểm soát backend)
     W->>DB: Chuyển LIVE -> RECONNECTING (reconnectDeadlineAt = occurredAt + 60s), giữ ingest path ACTIVE
@@ -214,7 +228,8 @@ sequenceDiagram
     alt OBS nối lại trong vòng 60s
         OBS->>MTX: RTMP Publish lại ingest/{ingestKeyId}?token={PublishJWT}
         MTX->>Hook: Kích hoạt runOnOnline
-        Hook->>SS: POST /stream/internal/api/media-events (ONLINE, ingest/{ingestKeyId}, newSourceId)
+        Hook->>K: Publish ONLINE (topic: stream.media.ingest-events.v1, key: ingestKeyId, newSourceId)
+        K->>W: Giao event ONLINE cho consumer
         W->>DB: Xác nhận trong deadline & end_requested=false -> giữ sessionId/startedAt/chat
         W->>MTX: Tạo lại playback path live/{sessionId} pull từ ingest/{ingestKeyId}
         W->>DB: Chuyển RECONNECTING -> LIVE
@@ -251,8 +266,8 @@ sequenceDiagram
 5. **Thu hồi key (`Reset`), khóa kênh (`BLOCKED`) & Hậu kiểm nghiệp vụ**:
    - Credential `REVOKED` không bao giờ được kích hoạt lại. Reset key đánh dấu thu hồi thế hệ cũ, chốt phiên hiện tại `ENDED`, xóa path `ingest/{oldKey}`, kick đúng connection cũ trước khi kích hoạt `ingest/{newKey}`.
    - Khi `PROCESS_ONLINE` xử lý nguồn mới, backend hậu kiểm User/Channel `ACTIVE` (nếu lỗi nghiệp vụ thì chuyển config `BLOCKED`, kick nguồn và xóa ingest path; lỗi 503/timeout tạm thời thì retry chứ không tự thu hồi key).
-6. **Bảo vệ Webhook nội bộ & Dữ liệu nhạy cảm**:
-   - `POST /stream/internal/api/media-events` chỉ nhận qua nội bộ với header `X-Internal-Token` (`STREAM_MEDIA_CALLBACK_INTERNAL_TOKEN`, so sánh constant-time SHA-256) và **không expose qua API Gateway**.
+6. **Bảo vệ Kênh nội bộ & Dữ liệu nhạy cảm**:
+   - Sự kiện `runOnOnline` / `runOnOffline` từ Media Server đi qua Kafka nội bộ (`stream.media.ingest-events.v1`, network `data`), còn các endpoint nội bộ HTTP còn lại (`POST /stream/internal/api/media/restore-ingest-paths`, `POST /stream/internal/api/viewer-heartbeats`, `POST /stream/internal/api/thumbnail-results`) chỉ mở `permitAll()` theo đúng path/method trong mạng riêng và **không expose qua API Gateway**.
    - Các API `/me/setup`, `/me/stream-key/reset`, `/me/operations/{operationId}`, `/me/current` và `/playback-access` đều trả header `Cache-Control: no-store`.
    - Frontend chỉ giữ credential trong bộ nhớ phiên làm việc (không lưu `localStorage`/`sessionStorage`), và log/DTO `toString()`/bảng `stream_media_operations.payload` tuyệt đối không chứa JWT thô hoặc query `token=...`.
 
