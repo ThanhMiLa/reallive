@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Send MediaMTX ingest source events to stream-service with bounded retries."""
+"""Publish MediaMTX ingest source events to Kafka with bounded retries."""
 
 from datetime import datetime, timezone
 import json
 import os
+import re
 import signal
 import sys
 import time
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler
 from uuid import UUID, uuid4
 
 
@@ -17,6 +17,9 @@ REQUEST_TIMEOUT = 2
 TOTAL_TIMEOUT = 10
 MAX_ATTEMPTS = 3
 INGEST_PREFIX = 'ingest/'
+DEFAULT_BOOTSTRAP_SERVERS = 'kafka:19092'
+DEFAULT_TOPIC = 'stream.media.ingest-events.v1'
+TOPIC_PATTERN = re.compile(r'^[A-Za-z0-9._-]{1,249}$')
 
 
 class HookFailure(Exception):
@@ -45,6 +48,52 @@ def endpoint(value):
     return value
 
 
+def bootstrap_servers(value):
+    if value == '':
+        return []
+    if not isinstance(value, str) or not value.strip():
+        raise HookFailure('invalid-kafka-bootstrap')
+    servers = []
+    for raw_item in value.split(','):
+        if not raw_item or raw_item != raw_item.strip() or '://' in raw_item:
+            raise HookFailure('invalid-kafka-bootstrap')
+        try:
+            parsed = urlsplit('//' + raw_item)
+            port = parsed.port
+            if (not parsed.hostname or port is None or port < 1 or port > 65535
+                    or parsed.path or parsed.query or parsed.fragment
+                    or parsed.username is not None or parsed.password is not None):
+                raise ValueError
+        except ValueError:
+            raise HookFailure('invalid-kafka-bootstrap') from None
+        servers.append(raw_item)
+    return servers
+
+
+def topic_name(value):
+    if not isinstance(value, str) or value in ('.', '..') or not TOPIC_PATTERN.fullmatch(value):
+        raise HookFailure('invalid-kafka-topic')
+    return value
+
+
+def default_producer_factory(servers, timeout_seconds):
+    from kafka import KafkaProducer
+
+    timeout_ms = max(200, int(timeout_seconds * 1000))
+    return KafkaProducer(
+        bootstrap_servers=servers,
+        client_id='media-server-hook',
+        acks='all',
+        enable_idempotence=False,
+        retries=0,
+        allow_auto_create_topics=False,
+        bootstrap_timeout_ms=timeout_ms,
+        max_block_ms=timeout_ms,
+        request_timeout_ms=timeout_ms,
+        delivery_timeout_ms=timeout_ms,
+    )
+
+
 def cancelled(_signal, _frame):
     raise HookCancelled
 
@@ -54,10 +103,10 @@ def deadline_exceeded(_signal, _frame):
 
 
 class MediaHook:
-    def __init__(self, environment):
+    def __init__(self, environment, producer_factory=default_producer_factory):
         self.environment = environment
+        self.producer_factory = producer_factory
         self.deadline = time.monotonic() + TOTAL_TIMEOUT
-        self.opener = build_opener(ProxyHandler({}), NoRedirect())
 
     def remaining(self):
         remaining = self.deadline - time.monotonic()
@@ -68,10 +117,14 @@ class MediaHook:
     def run(self, action):
         if action not in ['online', 'offline']:
             raise HookFailure('invalid-action')
-        url = endpoint(self.environment.get(
-            'STREAM_MEDIA_CALLBACK_URL',
-            'http://host.docker.internal:8082/stream/internal/api/media-events',
-        ))
+        raw_servers = self.environment.get(
+            'STREAM_MEDIA_KAFKA_BOOTSTRAP_SERVERS',
+            DEFAULT_BOOTSTRAP_SERVERS,
+        )
+        servers = bootstrap_servers(raw_servers)
+        if not servers:
+            return 0
+        topic = topic_name(self.environment.get('STREAM_MEDIA_INGEST_TOPIC', DEFAULT_TOPIC))
         path = self.environment.get('MTX_PATH', '')
         if not path.startswith(INGEST_PREFIX):
             raise HookFailure('invalid-ingest-path')
@@ -85,6 +138,7 @@ class MediaHook:
             raise HookFailure('invalid-source-type')
 
         event = {
+            'schemaVersion': 1,
             'eventId': str(uuid4()),
             'eventType': action.upper(),
             'path': INGEST_PREFIX + ingest_key_id,
@@ -92,34 +146,42 @@ class MediaHook:
             'sourceType': source_type,
             'occurredAt': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
         }
-        body = json.dumps(event, separators=(',', ':')).encode()
+        key_bytes = ingest_key_id.encode('utf-8')
+        body = json.dumps(event, separators=(',', ':')).encode('utf-8')
+
         for attempt in range(MAX_ATTEMPTS):
             timeout = min(REQUEST_TIMEOUT, self.remaining())
-            request = Request(
-                url,
-                data=body,
-                headers={
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json',
-                },
-                method='POST',
-            )
+            producer = None
             try:
-                with self.opener.open(request, timeout=timeout) as response:
-                    if 200 <= response.status < 300:
-                        return 0
-            except HTTPError as error:
-                status = error.code
-                error.close()
-                if status not in [409, 429, 500, 502, 503, 504]:
-                    print(f'Media callback rejected; eventId={event["eventId"]}, status={status}', file=sys.stderr)
+                producer = self.producer_factory(servers, timeout)
+                producer.send(topic, key=key_bytes, value=body).get(timeout=timeout)
+                return 0
+            except HookCancelled:
+                raise
+            except (ValueError, TypeError) as error:
+                print(
+                    f'Media event rejected; eventId={event["eventId"]}, reason={type(error).__name__}',
+                    file=sys.stderr,
+                )
+                return 1
+            except Exception as error:
+                if getattr(error, 'retriable', True) is False:
+                    print(
+                        f'Media event rejected; eventId={event["eventId"]}, reason={type(error).__name__}',
+                        file=sys.stderr,
+                    )
                     return 1
-            except (URLError, TimeoutError, OSError):
-                pass
+            finally:
+                if producer is not None:
+                    try:
+                        producer.close(timeout=min(1.0, max(0.1, self.deadline - time.monotonic())))
+                    except Exception:
+                        pass
+
             if attempt + 1 < MAX_ATTEMPTS:
                 time.sleep(min(0.2 * (attempt + 1), self.remaining()))
 
-        print(f'Media callback unavailable; eventId={event["eventId"]}', file=sys.stderr)
+        print(f'Media event unavailable; eventId={event["eventId"]}', file=sys.stderr)
         return 1
 
 
