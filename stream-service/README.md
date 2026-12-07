@@ -99,4 +99,4 @@ A Channel Service failure returns `503`.
 
 ## Internal MediaMTX Control API
 
-MediaMTX excludes action `api` from JWT verification. `MediaMtxAdapter`, `CcuMediaSessions` and `viewer_hook.py` call the Control API without credentials. Control JWT issuance, its TTL, the CCU token publisher, token file and shared credential volume have been removed. Publish, relay read and viewer/worker read tokens still use RS256/JWKS. Keep the Control API on trusted private networking; local Compose publishes it only at `127.0.0.1:9997` and Gateway has no route to it.
+MediaMTX excludes action `api` from JWT verification. `MediaMtxAdapter` calls the Control API without credentials. Control JWT issuance, its TTL, the legacy MediaMTX CCU reader hook, and origin reconciliation have been removed (CCU now tracks viewer segment heartbeats reported by `media-edge`). Publish, relay read and viewer/worker read tokens still use RS256/JWKS. Keep the Control API on trusted private networking; local Compose publishes it only at `127.0.0.1:9997` and Gateway has no route to it.

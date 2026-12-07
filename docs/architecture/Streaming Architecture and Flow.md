@@ -181,7 +181,7 @@ sequenceDiagram
     end
 ```
 
-> **Lưu ý về CCU trong kiến trúc Edge CDN:** Khi chuyển `media-server` sang chế độ CDN Origin (`hlsCDNSecret`), MediaMTX chỉ nhìn thấy một phiên `isCDN: true` dùng chung cho `media-edge` thay vì từng `hlsSession` riêng lẻ của từng viewer. Vì vậy `STREAM_CCU_ENABLED` tạm đặt `false` trong đợt chuyển đổi sang `media-edge` và sẽ được thiết kế lại tách khỏi MediaMTX Origin ở bước tiếp theo.
+> **CCU trong kiến trúc Edge CDN:** Vì `media-server` chạy ở chế độ CDN Origin (`hlsCDNSecret`) chỉ thấy một phiên `isCDN: true` dùng chung, việc đếm CCU được chuyển ra tầng `media-edge`. Ở mỗi request tải media segment (`GET *.mp4` status `200`/`206`, loại `*_init.mp4` và technical identity như `media-worker`), `media-edge` ghi `(sessionId, userId) -> lastSeenMs` vào `lua_shared_dict` trong `log_by_lua` (không block video) và flush batch bất đồng bộ mỗi `5s` về `POST /stream/internal/api/viewer-heartbeats` trên `stream-service`. `stream-service` lưu sliding window trên Redis `ZSET` (`stream:{sessionId}:viewers`, `ZADD ... GT` + `ZREMRANGEBYSCORE` + `EXPIRE 120s`, `WINDOW = 30s`) kèm cờ `stream:{sessionId}:closed` khi `ENDED` — tự dedup nhiều tab theo `userId` và tự giảm view sau `~30s` khi viewer ngừng tải segment mà không cần hook trên MediaMTX hay scheduler đối soát.
 
 ---
 
