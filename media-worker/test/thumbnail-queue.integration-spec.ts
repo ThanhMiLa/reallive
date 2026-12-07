@@ -28,7 +28,7 @@ function job(
   return {
     jobId: id,
     sessionId,
-    playbackUrl: `http://media-server:8888/live/${sessionId}/index.m3u8`,
+    playbackUrl: `http://media-edge:8888/live/${sessionId}/index.m3u8`,
     readToken: 'test-token',
     readExpiresAt: new Date(expires).toISOString(),
     jobDeadlineAt: new Date(expires).toISOString(),
