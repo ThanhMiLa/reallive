@@ -8,10 +8,12 @@ import com.reallive.streamservice.common.security.JwtAccessDeniedHandler;
 import com.reallive.streamservice.common.security.JwtAuthenticationEntryPoint;
 import com.reallive.streamservice.common.security.SecurityConfig;
 import com.reallive.streamservice.stream.adapter.redis.StreamViewerPresenceStore;
-import com.reallive.streamservice.stream.entity.StreamSessionEntity;
+import com.reallive.streamservice.stream.configuration.CcuConfiguration;
+import com.reallive.streamservice.stream.dto.StreamPresenceSessionSnapshot;
 import com.reallive.streamservice.stream.entity.enums.StreamSessionStatus;
 import com.reallive.streamservice.stream.repository.StreamSessionRepository;
 import com.reallive.streamservice.stream.service.impl.StreamViewerPresenceServiceImpl;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,18 +27,17 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -49,14 +50,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
                 "STREAM_DB_PASSWORD=test-placeholder-only"
         }
 )
-@Import({SecurityConfig.class,
-        JwtAuthenticationEntryPoint.class, JwtAccessDeniedHandler.class,
-        StreamViewerPresenceServiceImpl.class})
+@Import({
+        SecurityConfig.class,
+        JwtAuthenticationEntryPoint.class,
+        JwtAccessDeniedHandler.class,
+        CcuConfiguration.class,
+        StreamViewerPresenceServiceImpl.class
+})
 @ActiveProfiles("dev")
 class ViewerPresenceControllerTest {
 
-    private static final String PATH = "/stream/internal/api/viewer-events";
-    private static final Instant NOW = Instant.parse("2026-11-11T00:00:00Z");
+    private static final String PATH = "/stream/internal/api/viewer-heartbeats";
+    private static final Instant NOW = Instant.parse("2026-12-07T12:00:00Z");
+    private static final long NOW_MS = NOW.toEpochMilli();
 
     @Autowired
     private MockMvc mvc;
@@ -77,95 +83,90 @@ class ViewerPresenceControllerTest {
     private RedisAuthoritiesReader authorities;
 
     private UUID sessionId;
-    private UUID readerId;
     private UUID userId;
     private UUID ownerId;
-    private StreamSessionEntity session;
     private String body;
 
     @BeforeEach
     void setUp() {
         sessionId = UUID.randomUUID();
-        readerId = UUID.randomUUID();
         userId = UUID.randomUUID();
         ownerId = UUID.randomUUID();
-        session = new StreamSessionEntity();
-        session.setId(sessionId);
-        session.setOwnerUserId(ownerId);
-        session.setStatus(StreamSessionStatus.LIVE);
-        when(streamClock.instant()).thenReturn(NOW);
-        when(sessions.findById(sessionId)).thenReturn(Optional.of(session));
-        body = """
+        when(streamClock.millis()).thenReturn(NOW_MS);
+        when(sessions.findPresenceSnapshotsByIdIn(Set.of(sessionId)))
+                .thenReturn(
+                        List.of(
+                                new StreamPresenceSessionSnapshot(
+                                        sessionId, ownerId, StreamSessionStatus.LIVE)));
+        body =
+                """
                 {
-                  "eventId": "%s",
-                  "eventType": "READ",
-                  "sessionId": "%s",
-                  "readerId": "%s",
-                  "readerType": "hlsSession",
-                  "userId": "%s",
-                  "occurredAt": "%s"
+                  "sentAtMs": %d,
+                  "sessions": [
+                    {
+                      "sessionId": "%s",
+                      "viewers": [
+                        { "userId": "%s", "seenAtMs": %d }
+                      ]
+                    }
+                  ]
                 }
-                """.formatted(UUID.randomUUID(), sessionId, readerId, userId, NOW);
+                """
+                        .formatted(NOW_MS, sessionId, userId, NOW_MS - 1_000);
     }
 
     @Test
-    void readCallbackDoesNotRequireServiceOrAccountAuthentication() throws Exception {
-        mvc.perform(post(PATH).contextPath("/stream")
-                        .contentType(MediaType.APPLICATION_JSON).content(body))
+    void heartbeatBatchDoesNotRequireServiceOrAccountAuthentication() throws Exception {
+        mvc.perform(
+                        post(PATH)
+                                .contextPath("/stream")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
                 .andExpect(status().isOk())
                 .andExpect(content().string(""));
 
-        verify(store).join(sessionId, userId, readerId);
+        verify(store).upsertBatch(sessionId, Map.of(userId, NOW_MS - 1_000));
         verifyNoInteractions(decoder, authorities);
     }
 
     @Test
-    void unreadCallbackDoesNotNeedAUserOrAnyControlApiLookup() throws Exception {
-        String unread = body.replace("\"READ\"", "\"UNREAD\"")
-                .replace("\"userId\": \"" + userId + "\"", "\"userId\": null");
-
-        mvc.perform(post(PATH).contextPath("/stream")
-                        .contentType(MediaType.APPLICATION_JSON).content(unread))
+    void legacyInternalTokenAndAuthorizationHeaderDoNotTriggerAccountAuth() throws Exception {
+        mvc.perform(
+                        post(PATH)
+                                .contextPath("/stream")
+                                .header("X-Internal-Token", "ignored")
+                                .header("Authorization", "Bearer malformed")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
                 .andExpect(status().isOk());
 
-        verify(store).leave(sessionId, readerId);
-        verify(store, never()).join(any(), any(), any());
+        verify(store).upsertBatch(sessionId, Map.of(userId, NOW_MS - 1_000));
         verifyNoInteractions(decoder, authorities);
     }
 
     @Test
-    void legacyInternalTokenIsIgnored() throws Exception {
-        mvc.perform(post(PATH).contextPath("/stream")
-                        .header("X-Internal-Token", "ignored")
-                        .contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isOk());
-        verify(store).join(sessionId, userId, readerId);
-        verifyNoInteractions(decoder, authorities);
-    }
-
-    @Test
-    void authorizationHeaderDoesNotTriggerAccountAuthentication() throws Exception {
-        mvc.perform(post(PATH).contextPath("/stream")
-                        .header("Authorization", "Bearer malformed")
-                        .contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isOk());
-        verify(store).join(sessionId, userId, readerId);
-        verifyNoInteractions(decoder, authorities);
-    }
-
-    @Test
-    void invalidIdsTypesAndRequiredFieldsReturn400BeforeProcessingPresence() throws Exception {
-        for (String invalid : List.of(
-                "{}",
-                body.replace(sessionId.toString(), "not-a-uuid"),
-                body.replace(readerId.toString(), "not-a-uuid"),
-                body.replace(userId.toString(), "not-a-uuid"),
-                body.replace("\"READ\"", "\"JOINED\""),
-                body.replace("\"hlsSession\"", "\"rtmpConn\""),
-                body.replace("\"hlsSession\"", "null"),
-                body.replace("\"occurredAt\": \"" + NOW + "\"", "\"occurredAt\": null"))) {
-            mvc.perform(post(PATH).contextPath("/stream")
-                            .contentType(MediaType.APPLICATION_JSON).content(invalid))
+    void invalidPayloadsReturn400BeforeProcessingPresence() throws Exception {
+        for (String invalid :
+                List.of(
+                        "{}",
+                        body.replace(sessionId.toString(), "not-a-uuid"),
+                        body.replace(userId.toString(), "not-a-uuid"),
+                        body.replace("\"sentAtMs\": " + NOW_MS, "\"sentAtMs\": 0"),
+                        body.replace("\"seenAtMs\": " + (NOW_MS - 1_000), "\"seenAtMs\": -1"),
+                        """
+                        {
+                          "sentAtMs": %d,
+                          "sessions": [
+                            { "sessionId": "%s", "viewers": [] }
+                          ]
+                        }
+                        """
+                                .formatted(NOW_MS, sessionId))) {
+            mvc.perform(
+                            post(PATH)
+                                    .contextPath("/stream")
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(invalid))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.code").value(1004));
         }
@@ -174,36 +175,33 @@ class ViewerPresenceControllerTest {
     }
 
     @Test
-    void readRequiresAUserEvenThoughUnreadDoesNot() throws Exception {
-        for (String invalid : List.of(
-                body.replace("\"userId\": \"" + userId + "\"", "\"userId\": null"),
-                body.replace("\"userId\": \"" + userId + "\",", ""))) {
-            mvc.perform(post(PATH).contextPath("/stream")
-                            .contentType(MediaType.APPLICATION_JSON).content(invalid))
-                    .andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.code").value(1004));
-        }
-
-        verifyNoInteractions(store, sessions);
-    }
-
-    @Test
-    void redisUnavailableReturnsRetryable503InsteadOfAcknowledgingTheCallback() throws Exception {
+    void redisUnavailableReturns503() throws Exception {
         doThrow(new AppException(ErrorCode.VIEWER_PRESENCE_UNAVAILABLE))
-                .when(store).join(sessionId, userId, readerId);
+                .when(store)
+                .upsertBatch(any(), any());
 
-        mvc.perform(post(PATH).contextPath("/stream")
-                        .contentType(MediaType.APPLICATION_JSON).content(body))
+        mvc.perform(
+                        post(PATH)
+                                .contextPath("/stream")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.status").value(503))
                 .andExpect(jsonPath("$.code").value(1016));
     }
 
     @Test
-    void callbackCannotBeReachedThroughThePublicApiNamespaceOrChildPaths() throws Exception {
-        for (String path : List.of("/stream/api/viewer-events", PATH + "/other")) {
-            mvc.perform(post(path).contextPath("/stream")
-                            .contentType(MediaType.APPLICATION_JSON).content(body))
+    void heartbeatEndpointCannotBeReachedThroughPublicNamespaceOrChildPaths() throws Exception {
+        for (String path :
+                List.of(
+                        "/stream/api/viewer-heartbeats",
+                        "/stream/internal/api/viewer-events",
+                        PATH + "/other")) {
+            mvc.perform(
+                            post(path)
+                                    .contextPath("/stream")
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(body))
                     .andExpect(status().isUnauthorized());
         }
 
@@ -211,27 +209,37 @@ class ViewerPresenceControllerTest {
     }
 
     @Test
-    void streamOwnerAndEndedReadersAreAcknowledgedWithoutAddingAViewer() throws Exception {
-        mvc.perform(post(PATH).contextPath("/stream")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(body.replace(userId.toString(), ownerId.toString())))
-                .andExpect(status().isOk());
-        session.setStatus(StreamSessionStatus.ENDED);
-        mvc.perform(post(PATH).contextPath("/stream")
-                        .contentType(MediaType.APPLICATION_JSON).content(body))
+    void ownerReadyAndEndedSessionsAreAcknowledgedWithoutWritingToStore() throws Exception {
+        mvc.perform(
+                        post(PATH)
+                                .contextPath("/stream")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body.replace(userId.toString(), ownerId.toString())))
                 .andExpect(status().isOk());
 
-        verifyNoInteractions(store);
-    }
+        when(sessions.findPresenceSnapshotsByIdIn(Set.of(sessionId)))
+                .thenReturn(
+                        List.of(
+                                new StreamPresenceSessionSnapshot(
+                                        sessionId, ownerId, StreamSessionStatus.READY)));
+        mvc.perform(
+                        post(PATH)
+                                .contextPath("/stream")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                .andExpect(status().isOk());
 
-    @Test
-    void readyStreamReturns409SoTheReadHookCanRetry() throws Exception {
-        session.setStatus(StreamSessionStatus.READY);
-
-        mvc.perform(post(PATH).contextPath("/stream")
-                        .contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value(1009));
+        when(sessions.findPresenceSnapshotsByIdIn(Set.of(sessionId)))
+                .thenReturn(
+                        List.of(
+                                new StreamPresenceSessionSnapshot(
+                                        sessionId, ownerId, StreamSessionStatus.ENDED)));
+        mvc.perform(
+                        post(PATH)
+                                .contextPath("/stream")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                .andExpect(status().isOk());
 
         verifyNoInteractions(store);
     }

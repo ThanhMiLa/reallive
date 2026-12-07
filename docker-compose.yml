@@ -17,9 +17,6 @@ services:
       MTX_HLSCDNSECRET: ${STREAM_MEDIA_CDN_SECRET:?Set STREAM_MEDIA_CDN_SECRET in .env}
       STREAM_MEDIA_CALLBACK_URL: ${STREAM_MEDIA_CALLBACK_URL:?Set STREAM_MEDIA_CALLBACK_URL in .env}
       STREAM_MEDIA_STARTUP_CALLBACK_URL: ${STREAM_MEDIA_STARTUP_CALLBACK_URL:-http://host.docker.internal:8082/stream/internal/api/media/restore-ingest-paths}
-      STREAM_CCU_ENABLED: ${STREAM_CCU_ENABLED:-false}
-      MEDIA_CONTROL_BASE_URL: http://127.0.0.1:9997
-      STREAM_VIEWER_CALLBACK_URL: ${STREAM_VIEWER_CALLBACK_URL:-http://host.docker.internal:8082/stream/internal/api/viewer-events}
     extra_hosts:
       - host.docker.internal:host-gateway
     ports:
@@ -51,6 +48,9 @@ services:
       STREAM_MEDIA_AUDIENCE: ${STREAM_MEDIA_AUDIENCE:-reallive-media}
       MEDIA_EDGE_ALLOWED_ORIGINS: ${STREAM_MEDIA_ALLOWED_ORIGINS:?Set STREAM_MEDIA_ALLOWED_ORIGINS in .env}
       MEDIA_EDGE_CDN_SECRET: ${STREAM_MEDIA_CDN_SECRET:?Set STREAM_MEDIA_CDN_SECRET in .env}
+      STREAM_CCU_ENABLED: ${STREAM_CCU_ENABLED:-true}
+      STREAM_VIEWER_HEARTBEAT_URL: ${STREAM_VIEWER_HEARTBEAT_URL:-http://host.docker.internal:8082/stream/internal/api/viewer-heartbeats}
+      MEDIA_EDGE_CCU_FLUSH_INTERVAL_SEC: ${MEDIA_EDGE_CCU_FLUSH_INTERVAL_SEC:-5}
     extra_hosts:
       - host.docker.internal:host-gateway
     ports:

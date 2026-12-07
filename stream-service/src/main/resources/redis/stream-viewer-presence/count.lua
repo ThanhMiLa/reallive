@@ -1,8 +1,4 @@
-local state = redis.call('HGET', KEYS[1], 'status')
-if state == 'CLOSED' then
+if redis.call('EXISTS', KEYS[1]) == 1 then
     return 0
 end
-if state ~= 'ACTIVE' then
-    return -1
-end
-return redis.call('SCARD', KEYS[2])
+return redis.call('ZCOUNT', KEYS[2], '(' .. ARGV[1], '+inf')

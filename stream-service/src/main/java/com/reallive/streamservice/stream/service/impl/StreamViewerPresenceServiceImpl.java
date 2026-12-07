@@ -4,66 +4,108 @@ import com.reallive.streamservice.common.exception.AppException;
 import com.reallive.streamservice.common.exception.ErrorCode;
 import com.reallive.streamservice.stream.adapter.redis.StreamViewerPresenceStore;
 import com.reallive.streamservice.stream.adapter.redis.ViewerScanPage;
-import com.reallive.streamservice.stream.dto.request.ViewerPresenceEvent;
+import com.reallive.streamservice.stream.configuration.CcuProperties;
+import com.reallive.streamservice.stream.dto.StreamPresenceSessionSnapshot;
+import com.reallive.streamservice.stream.dto.request.ViewerHeartbeatBatchRequest;
 import com.reallive.streamservice.stream.entity.enums.StreamSessionStatus;
 import com.reallive.streamservice.stream.repository.StreamSessionRepository;
 import com.reallive.streamservice.stream.service.StreamViewerPresenceService;
+
 import io.micrometer.core.instrument.Metrics;
-import java.time.Clock;
-import java.time.Duration;
-import java.util.List;
-import java.util.UUID;
-import java.util.concurrent.TimeUnit;
+
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
-import lombok.experimental.NonFinal;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
+
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.Clock;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 @Service
 @Slf4j
 @RequiredArgsConstructor
 @FieldDefaults(level = AccessLevel.PRIVATE, makeFinal = true)
 public class StreamViewerPresenceServiceImpl implements StreamViewerPresenceService {
-    static final int MAX_EMPTY_SCAN_ROUNDS = 5;
 
-    @NonFinal
-    @Value("${stream.ccu.enabled:false}")
-    boolean ccuEnabled;
+    static final int MAX_EMPTY_SCAN_ROUNDS = 5;
+    static final int MAX_OBSERVATIONS_PER_BATCH = 5000;
+
+    CcuProperties properties;
     StreamViewerPresenceStore store;
     StreamSessionRepository sessions;
     Clock streamClock;
 
     @Override
-    public void accept(ViewerPresenceEvent event) {
-        if (!ccuEnabled) return;
-        if (event.eventType() == ViewerPresenceEvent.Type.READ && event.userId() == null)
-            throw new AppException(ErrorCode.STREAM_REQUEST_INVALID);
-        Metrics.counter("ccu.callback.received", "type", event.eventType().name()).increment();
-        var now = streamClock.instant();
-        Metrics.timer("ccu.callback.delay", "type", event.eventType().name())
-                .record(Math.max(0, Duration.between(event.occurredAt(), now).toMillis()), TimeUnit.MILLISECONDS);
-        if (event.occurredAt().isAfter(now.plusSeconds(5)) || event.occurredAt().isBefore(now.minusSeconds(60))) return;
-        var session = sessions.findById(event.sessionId()).orElse(null);
-        if (session == null || session.getStatus() == StreamSessionStatus.ENDED) return;
-        if (event.eventType() == ViewerPresenceEvent.Type.UNREAD) {
-            store.leave(event.sessionId(), event.readerId());
+    public void acceptBatch(ViewerHeartbeatBatchRequest batch) {
+        if (!properties.isEnabled() || batch.sessions().isEmpty()) {
             return;
         }
-        if (event.userId().equals(session.getOwnerUserId())) return;
-        if (session.getStatus() == StreamSessionStatus.READY) throw new AppException(ErrorCode.STREAM_SESSION_STATE_INVALID);
-        store.join(event.sessionId(), event.userId(), event.readerId());
+
+        int totalObservations = countObservations(batch);
+        if (totalObservations > MAX_OBSERVATIONS_PER_BATCH) {
+            throw new AppException(ErrorCode.STREAM_REQUEST_INVALID);
+        }
+
+        long nowMs = streamClock.millis();
+        Metrics.counter("ccu.heartbeat.batches.received").increment();
+        Metrics.timer("ccu.heartbeat.delay")
+                .record(Math.max(0L, nowMs - batch.sentAtMs()), TimeUnit.MILLISECONDS);
+
+        long cutoffMs = nowMs - properties.getActiveWindow().toMillis();
+        long maxAllowedMs = nowMs + properties.getMaxFutureSkew().toMillis();
+
+        Map<UUID, Map<UUID, Long>> observationsBySession =
+                collectValidObservations(batch, nowMs, cutoffMs, maxAllowedMs);
+        if (observationsBySession.isEmpty()) {
+            return;
+        }
+
+        Map<UUID, StreamPresenceSessionSnapshot> snapshots = new HashMap<>();
+        for (StreamPresenceSessionSnapshot snapshot :
+                sessions.findPresenceSnapshotsByIdIn(observationsBySession.keySet())) {
+            snapshots.put(snapshot.id(), snapshot);
+        }
+
+        long acceptedObservations = 0L;
+        for (Map.Entry<UUID, Map<UUID, Long>> entry : observationsBySession.entrySet()) {
+            UUID sessionId = entry.getKey();
+            StreamPresenceSessionSnapshot snapshot = snapshots.get(sessionId);
+            if (snapshot == null || !isTrackableStatus(snapshot.status())) {
+                continue;
+            }
+            Map<UUID, Long> viewers = entry.getValue();
+            if (snapshot.ownerUserId() != null) {
+                viewers.remove(snapshot.ownerUserId());
+            }
+            if (viewers.isEmpty()) {
+                continue;
+            }
+            store.upsertBatch(sessionId, viewers);
+            acceptedObservations += viewers.size();
+        }
+
+        if (acceptedObservations > 0) {
+            Metrics.counter("ccu.heartbeat.observations.accepted").increment(acceptedObservations);
+        }
     }
 
     @Override
     public Long count(UUID sessionId, StreamSessionStatus status) {
-        if (status == StreamSessionStatus.READY || status == StreamSessionStatus.ENDED) return 0L;
-        if (!ccuEnabled) return null;
+        if (status == StreamSessionStatus.READY || status == StreamSessionStatus.ENDED) {
+            return 0L;
+        }
+        if (!properties.isEnabled()) {
+            return null;
+        }
         try {
             return store.count(sessionId);
         } catch (RuntimeException exception) {
@@ -78,7 +120,7 @@ public class StreamViewerPresenceServiceImpl implements StreamViewerPresenceServ
         if (status == StreamSessionStatus.READY || status == StreamSessionStatus.ENDED) {
             return ViewerScanPage.closed();
         }
-        if (!ccuEnabled) {
+        if (!properties.isEnabled()) {
             throw new AppException(ErrorCode.VIEWER_PRESENCE_UNAVAILABLE);
         }
         String nextCursor = cursor;
@@ -99,6 +141,67 @@ public class StreamViewerPresenceServiceImpl implements StreamViewerPresenceServ
         return new ViewerScanPage(ViewerScanPage.Status.ACTIVE, nextCursor, List.of());
     }
 
+    @Override
+    public void closeAfterCommit(UUID sessionId) {
+        if (!properties.isEnabled()) {
+            return;
+        }
+        Runnable cleanup = () -> {
+            try {
+                store.close(sessionId);
+            } catch (RuntimeException exception) {
+                log.warn("CCU cleanup failed: sessionId={}", sessionId);
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            cleanup.run();
+                        }
+                    });
+        } else {
+            cleanup.run();
+        }
+    }
+
+    private int countObservations(ViewerHeartbeatBatchRequest batch) {
+        int total = 0;
+        for (ViewerHeartbeatBatchRequest.SessionHeartbeats session : batch.sessions()) {
+            total += session.viewers().size();
+        }
+        return total;
+    }
+
+    private Map<UUID, Map<UUID, Long>> collectValidObservations(
+            ViewerHeartbeatBatchRequest batch,
+            long nowMs,
+            long cutoffMs,
+            long maxAllowedMs) {
+        Map<UUID, Map<UUID, Long>> bySession = new LinkedHashMap<>();
+        for (ViewerHeartbeatBatchRequest.SessionHeartbeats session : batch.sessions()) {
+            Map<UUID, Long> merged = bySession.get(session.sessionId());
+            for (ViewerHeartbeatBatchRequest.ViewerObservation viewer : session.viewers()) {
+                long seenAtMs = viewer.seenAtMs();
+                if (seenAtMs <= cutoffMs || seenAtMs > maxAllowedMs) {
+                    continue;
+                }
+                long effectiveSeenAtMs = Math.min(seenAtMs, nowMs);
+                if (merged == null) {
+                    merged = new LinkedHashMap<>();
+                    bySession.put(session.sessionId(), merged);
+                }
+                merged.merge(viewer.userId(), effectiveSeenAtMs, Math::max);
+            }
+        }
+        return bySession;
+    }
+
+    private boolean isTrackableStatus(StreamSessionStatus status) {
+        return status == StreamSessionStatus.LIVE || status == StreamSessionStatus.RECONNECTING;
+    }
+
     private ViewerScanPage readScanPage(UUID sessionId, String cursor, int count) {
         try {
             return store.scanViewers(sessionId, cursor, count);
@@ -113,19 +216,5 @@ public class StreamViewerPresenceServiceImpl implements StreamViewerPresenceServ
             log.warn("CCU viewer scan unavailable: sessionId={}", sessionId);
             throw new AppException(ErrorCode.VIEWER_PRESENCE_UNAVAILABLE);
         }
-    }
-
-    @Override
-    public void closeAfterCommit(UUID sessionId) {
-        if (!ccuEnabled) return;
-        Runnable cleanup = () -> {
-            try { store.close(sessionId); }
-            catch (RuntimeException exception) { log.warn("CCU cleanup pending: sessionId={}", sessionId); }
-        };
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override public void afterCommit() { cleanup.run(); }
-            });
-        } else cleanup.run();
     }
 }

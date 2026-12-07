@@ -10,7 +10,6 @@ services:
       STREAM_MEDIA_CALLBACK_URL: http://host.docker.internal:18082/stream/internal/api/media-events
       # Fixture owns its paths explicitly and has no channel database to restore.
       STREAM_MEDIA_STARTUP_CALLBACK_URL: ""
-      STREAM_CCU_ENABLED: "false"
 
   media-edge:
     extends:
@@ -19,6 +18,7 @@ services:
     environment:
       STREAM_MEDIA_JWKS_URL: http://host.docker.internal:18082/stream/internal/api/media/jwks
       MEDIA_EDGE_ALLOWED_ORIGINS: http://localhost:18082,http://localhost:5173
+      STREAM_CCU_ENABLED: "false"
     depends_on:
       media-server:
         condition: service_healthy
