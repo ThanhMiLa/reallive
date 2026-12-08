@@ -131,7 +131,7 @@ sequenceDiagram
 > **Cơ chế bất đồng bộ qua Kafka & phạm vi hiện tại:**
 > - **Giữ thứ tự theo kênh & retry phía hook**: `media_hook.py` gắn Kafka key là `ingestKeyId` để mọi sự kiện `ONLINE`/`OFFLINE` của cùng một kênh đi vào cùng partition (xử lý tuần tự). Nếu broker tạm lỗi, hook thử lại tối đa `3` lần trong deadline `10s` với cùng `eventId` (đã loại bỏ hoàn toàn HTTP endpoint `POST /stream/internal/api/media-events`).
 > - **Consumer & Dead-Letter Topic (`stream.media.ingest-events.v1.dlt`)**: `MediaIngestEventConsumer` (`ack-mode: record`, `enable-auto-commit: false`) chuyển tiếp event vào `StreamMediaLifecycleServiceImpl.onOnline()` / `onOffline()` (dedup theo `mediaEventId` trong `stream_status_history`). Payload sai contract hoặc lệch key (`STREAM_REQUEST_INVALID`) được đẩy thẳng sang `.dlt`; lỗi tạm thời (MediaMTX Control API / DB) thử lại tối đa `2` lần (`backoff 1s`) trước khi vào `.dlt`.
-> - **Phạm vi (Happy Path)**: Giai đoạn này tách ranh giới giao tiếp sang Kafka bất đồng bộ; các cơ chế đối soát nâng cao (Reconciliation Scheduler DB ↔ MediaMTX khi rớt/vào DLT, hoặc dọn orphan playback path khi lỗi giữa tx) được tách sang phase tiếp theo.
+> - **Đối soát tự phục hồi (`StreamMediaReconciliationScheduler`)**: Chạy định kỳ mỗi `15s` song song với Kafka (tùy chỉnh qua `STREAM_RECONCILIATION_*`) và chạy ngay bất đồng bộ sau callback `restore-ingest-paths` khi MediaMTX khởi động lại. Để tránh đụng độ message Kafka đang bay, chế độ định kỳ chỉ tự bù `ONLINE` / `OFFLINE` khi thấy lệch qua `≥ 2` vòng và `≥ 15s` (và dọn `live/*` mồ côi sau `≥ 30s`), dưới khóa `FOR UPDATE` của `StreamMediaLifecycleServiceImpl`.
 
 ---
 
@@ -242,7 +242,7 @@ sequenceDiagram
     end
 ```
 
-- **Phục hồi ingest hiện tại (V6)**: entrypoint của Media Server gọi endpoint nội bộ sau khi MediaMTX Control API sẵn sàng, như mục 6. Không chạy `StreamMediaReconciler`, hàng đợi operation hoặc scheduler phục hồi media trong Stream Service.
+- **Phục hồi ingest & đối soát sau sự cố (V6)**: entrypoint của Media Server gọi `POST /stream/internal/api/media/restore-ingest-paths` để dựng lại các path `ingest/*` `ACTIVE`, sau đó `StreamMediaReconciliationScheduler` chạy bất đồng bộ một lượt đối soát `MEDIA_RESTART` (chuyển ngay các session `LIVE` mồ côi sang `RECONNECTING` với `grace = 0s`). Ngoài ra, scheduler định kỳ mỗi `15s` đối chiếu `/v3/paths/list` & `/v3/config/paths/list` với PostgreSQL để bù event `ONLINE`/`OFFLINE` bị rơi hoặc dọn `live/*` mồ côi sau ngưỡng xác nhận `15s`/`30s`. Không dùng bảng operation queue hay distributed lease.
 
 ---
 
@@ -304,4 +304,4 @@ sequenceDiagram
     end
 ```
 
-Stream key và khóa ký RSA được giữ nguyên. Callback gọi lặp an toàn, dùng cùng khóa config với thao tác cấp/thay key để không mở lại ingest key đã bị thay thế. `DRAFT`/`BLOCKED` không được phục hồi; callback không tạo session, không mở playback path và không phục hồi phiên đã kết thúc. Đây là bước khởi động Media Server, không phải schedule job ở backend. Xem [contract](../contracts/streaming/README.md).
+Stream key và khóa ký RSA được giữ nguyên. Callback gọi lặp an toàn, dùng cùng khóa config với thao tác cấp/thay key để không mở lại ingest key đã bị thay thế. `DRAFT`/`BLOCKED` không được phục hồi; bản thân callback không tự tạo session hay mở lại playback path cũ mà phát event nội bộ để `StreamMediaReconciliationScheduler` (khi bật) đối soát bất đồng bộ và chuyển các session `LIVE` bị mồ côi sau crash sang `RECONNECTING`. Đây là bước khởi động Media Server, còn luồng đối soát định kỳ chạy mỗi `15s` tại backend. Xem [contract](../contracts/streaming/README.md).
