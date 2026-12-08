@@ -21,6 +21,12 @@ public class SchedulingConfiguration {
         return createScheduler("thumbnail-scheduler-");
     }
 
+    @Bean(name = "reconciliationTaskScheduler")
+    @ConditionalOnProperty(name = "stream.reconciliation.enabled", havingValue = "true")
+    ThreadPoolTaskScheduler reconciliationTaskScheduler() {
+        return createScheduler("reconciliation-scheduler-");
+    }
+
     private ThreadPoolTaskScheduler createScheduler(String threadNamePrefix) {
         ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
         scheduler.setPoolSize(1);

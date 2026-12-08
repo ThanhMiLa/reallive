@@ -78,7 +78,8 @@ import java.util.function.BooleanSupplier;
         properties = {
             "spring.kafka.admin.auto-create=true",
             "spring.kafka.listener.auto-startup=true",
-            "stream.media.ingest-kafka.consumer-enabled=true"
+            "stream.media.ingest-kafka.consumer-enabled=true",
+            "stream.reconciliation.enabled=true"
         })
 @ImportAutoConfiguration(FlywayAutoConfiguration.class)
 @ActiveProfiles("test")
@@ -261,6 +262,54 @@ class StreamProvisioningMediaIT extends PostgresIntegrationTestSupport {
                     Duration.ofSeconds(25), "The original OBS key did not publish after media restart");
             assertEquals(StreamSessionStatus.LIVE,
                     sessions.findSlotOccupyingByChannelId(channel).orElseThrow().getStatus());
+        } finally {
+            publisher.destroy();
+            if (!publisher.waitFor(3, TimeUnit.SECONDS)) {
+                publisher.destroyForcibly();
+            }
+        }
+    }
+
+    @Test
+    void mediaCrashWhileLiveReconcilesZombieSessionToReconnectingAfterRestore() throws Exception {
+        String cookie = accountCookie(owner);
+        request("PUT", "/api/streams/me/setup", cookie, null,
+                Map.of("title", "Crash recovery", "categoryId", category), 200);
+        JsonNode issued = awaitSetupReady(cookie);
+        String streamKey = issued.path("streamKey").asString();
+        UUID ingestKeyId = UUID.fromString(streamKey.split("\\?token=")[0]);
+
+        Process publisher = publish(issued.path("serverUrl").asString() + "/" + streamKey);
+        UUID sessionId;
+        try {
+            await(() -> publisher.isAlive()
+                            && sessions.findSlotOccupyingByChannelId(channel).isPresent(),
+                    Duration.ofSeconds(25),
+                    "Publisher did not create LIVE session before crash");
+            sessionId = sessions.findSlotOccupyingByChannelId(channel).orElseThrow().getId();
+            String started = media.getServerInfo().started();
+
+            assertEquals(
+                    0, MEDIA.execInContainer("sh", "-c", "kill -KILL $(pidof mediamtx)").getExitCode());
+            await(() -> {
+                try {
+                    return !started.equals(media.getServerInfo().started())
+                            && media.getIngestPath(ingestKeyId).isPresent();
+                } catch (RuntimeException exception) {
+                    return false;
+                }
+            }, Duration.ofSeconds(25), "MediaMTX did not recover ingest path after SIGKILL");
+
+            await(() -> sessions.findById(sessionId)
+                            .map(session -> session.getStatus() == StreamSessionStatus.RECONNECTING)
+                            .orElse(false),
+                    Duration.ofSeconds(15),
+                    "Restart reconciliation did not move zombie LIVE session to RECONNECTING");
+
+            var statusHistory = history.findByStreamIdOrderByCreatedAtAscIdAsc(sessionId);
+            assertEquals(
+                    "Media server restarted without offline event",
+                    statusHistory.getLast().getReason());
         } finally {
             publisher.destroy();
             if (!publisher.waitFor(3, TimeUnit.SECONDS)) {

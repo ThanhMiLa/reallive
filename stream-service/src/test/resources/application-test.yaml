@@ -51,6 +51,8 @@ stream:
       dead-letter-topic: stream.media.ingest-events.v1.dlt
   lifecycle:
     reconnect-sweep-enabled: false
+  reconciliation:
+    enabled: false
   thumbnail:
     enabled: false
     worker-base-url: http://127.0.0.1:1

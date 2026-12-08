@@ -136,6 +136,15 @@ stream:
     reconnect-sweep-enabled: ${STREAM_RECONNECT_SWEEP_ENABLED:true}
     reconnect-sweep-delay: ${STREAM_RECONNECT_SWEEP_DELAY:1s}
     reconnect-sweep-batch-size: ${STREAM_RECONNECT_SWEEP_BATCH_SIZE:20}
+  reconciliation:
+    enabled: ${STREAM_RECONCILIATION_ENABLED:true}
+    scheduler-delay: ${STREAM_RECONCILIATION_DELAY:15s}
+    drift-grace: ${STREAM_RECONCILIATION_DRIFT_GRACE:15s}
+    orphan-playback-grace: ${STREAM_RECONCILIATION_ORPHAN_PLAYBACK_GRACE:30s}
+    required-observations: ${STREAM_RECONCILIATION_REQUIRED_OBSERVATIONS:2}
+    page-size: ${STREAM_RECONCILIATION_PAGE_SIZE:100}
+    max-pages: ${STREAM_RECONCILIATION_MAX_PAGES:100}
+    max-actions-per-pass: ${STREAM_RECONCILIATION_MAX_ACTIONS_PER_PASS:20}
   thumbnail:
     enabled: ${STREAM_THUMBNAIL_ENABLED:true}
     callback-enabled: ${STREAM_THUMBNAIL_CALLBACK_ENABLED:true}
