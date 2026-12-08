@@ -14,8 +14,7 @@
   <img src="https://img.shields.io/badge/MongoDB-8.0-47A248?logo=mongodb" alt="MongoDB 8.0" />
   <img src="https://img.shields.io/badge/Redis-7.4-DC382D?logo=redis" alt="Redis 7.4" />
   <img src="https://img.shields.io/badge/Kafka-4.2-231F20?logo=apachekafka&logoColor=white" alt="Apache Kafka 4.2" />
-</p>
-<p>
+  <br />
   <img src="https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker" alt="Docker Compose" />
   <img src="https://img.shields.io/badge/Cloudflare_R2-S3-F38020?logo=cloudflare" alt="Cloudflare R2" />
   <img src="https://img.shields.io/badge/React-19-149ECA?logo=react" alt="React 19" />
@@ -27,21 +26,15 @@
 
 </div>
 
----
-
 ## Overview
 
 **RealLive** is a live streaming platform where creators broadcast directly from OBS Studio and connect with audiences in real time. Viewers can watch live channels, interact through live chat, and support streamers with in-platform donations and virtual gifts.
-
----
 
 ## System Architecture
 
 <p align="center">
   <img src="docs/architecture/image/Architecture%20Design.png" alt="RealLive System Architecture" width="760" />
 </p>
-
----
 
 ## Key Features
 
@@ -53,8 +46,6 @@
 | **Concurrent Viewer Tracking (CCV)** | Track real-time concurrent viewer counts via batched heartbeat aggregation from the HLS edge. |
 | **Personalized Channel Discovery** | Discover and recommend channels tailored to viewer interests and categories. |
 | **Live Stream Moderation** | Empower streamers and channel moderators to ban disruptive viewers and enforce channel rules in real time during live broadcasts. |
-
----
 
 ## Service Decomposition
 
@@ -73,8 +64,6 @@
 | [web-app](web-app/README.md) | `5173` | React 19, TypeScript, Vite, Tailwind CSS, `hls.js` | Browser UI for viewers, streamers, moderators & admins | Implemented |
 | [vod-service](vod-service/) | `8084` | Java 21, Spring Boot, PostgreSQL, Kafka | Recorded livestream metadata & VOD publishing | Scaffold |
 | [mobile-app](mobile-app/) | — | Kotlin, Jetpack Compose, Material 3 | Native Android client | Scaffold |
-
----
 
 ## Getting Started
 
@@ -124,8 +113,6 @@ cd chat-service && npm ci && npm run start:dev
 ```bash
 cd web-app && npm ci && npm run dev
 ```
-
----
 
 ## Documentation
 
