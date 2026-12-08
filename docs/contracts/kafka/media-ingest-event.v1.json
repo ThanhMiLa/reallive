@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "eventId": "c4b8f12e-9a71-4e2b-8f30-1a2b3c4d5e6f",
+  "eventType": "ONLINE",
+  "path": "ingest/8f1c9c60-3d2a-4c6e-9b41-5f7e2a1b3c4d",
+  "sourceId": "2e9a7b4c-6d1f-4a8e-b3c2-9f8e7d6c5b4a",
+  "sourceType": "rtmpConn",
+  "occurredAt": "2026-12-07T15:30:00Z"
+}

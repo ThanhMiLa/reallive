@@ -47,7 +47,19 @@ public class StreamMediaLifecycleServiceImpl implements StreamMediaLifecycleServ
 
     @Override
     public MediaEventResponse onOnline(MediaIngestEventCommand command) {
-        validate(command);
+        validate(command, true);
+        return handleOnline(command, null, null);
+    }
+
+    @Override
+    public MediaEventResponse reconcileOnline(
+            MediaIngestEventCommand command, String createdReason, String reconnectedReason) {
+        validate(command, false);
+        return handleOnline(command, createdReason, reconnectedReason);
+    }
+
+    private MediaEventResponse handleOnline(
+            MediaIngestEventCommand command, String createdReason, String reconnectedReason) {
         var snapshot = configs.findByCurrentIngestKeyId(command.ingestKeyId()).orElse(null);
         if (snapshot == null || snapshot.getStatus() != ChannelStreamConfigStatus.ACTIVE)
             return result(null, command, false);
@@ -61,16 +73,19 @@ public class StreamMediaLifecycleServiceImpl implements StreamMediaLifecycleServ
             return rejectPublisher(command, exception.getMessage());
         }
         return new TransactionTemplate(transactionManager)
-                .execute(status -> onlineInTransaction(command));
+                .execute(
+                        status ->
+                                onlineInTransaction(command, createdReason, reconnectedReason));
     }
 
-    private MediaEventResponse onlineInTransaction(MediaIngestEventCommand command) {
+    private MediaEventResponse onlineInTransaction(
+            MediaIngestEventCommand command, String createdReason, String reconnectedReason) {
         var config = configs.findByIngestKeyIdForUpdate(command.ingestKeyId()).orElse(null);
         if (config == null || config.getStatus() != ChannelStreamConfigStatus.ACTIVE)
             return result(null, command, false);
         var existing =
                 sessions.findSlotOccupyingByChannelIdForUpdate(config.getChannelId()).orElse(null);
-        if (history.existsByMediaEventId(command.mediaEventId()))
+        if (command.mediaEventId() != null && history.existsByMediaEventId(command.mediaEventId()))
             return result(existing, command, false);
         var source = media.getIngestSource(command.ingestKeyId()).orElse(null);
         if (!matches(source, command)) return result(existing, command, false);
@@ -127,11 +142,15 @@ public class StreamMediaLifecycleServiceImpl implements StreamMediaLifecycleServ
         session.setDisconnectedAt(null);
         session.setReconnectDeadlineAt(null);
         sessions.saveAndFlush(session);
+        String historyReason =
+                creating
+                        ? reasonOrDefault(createdReason, "OBS started broadcasting")
+                        : reasonOrDefault(reconnectedReason, "OBS reconnected");
         lifecycle.recordHistory(
                 sessionId,
                 previous,
                 StreamSessionStatus.LIVE,
-                creating ? "OBS started broadcasting" : "OBS reconnected",
+                historyReason,
                 command.mediaSourceId(),
                 command.mediaEventId());
         return result(session, command, true);
@@ -139,7 +158,17 @@ public class StreamMediaLifecycleServiceImpl implements StreamMediaLifecycleServ
 
     @Override
     public MediaEventResponse onOffline(MediaIngestEventCommand command) {
-        validate(command);
+        validate(command, true);
+        return handleOffline(command, null);
+    }
+
+    @Override
+    public MediaEventResponse reconcileOffline(MediaIngestEventCommand command, String reason) {
+        validate(command, false);
+        return handleOffline(command, reason);
+    }
+
+    private MediaEventResponse handleOffline(MediaIngestEventCommand command, String reason) {
         return new TransactionTemplate(transactionManager)
                 .execute(
                         status -> {
@@ -155,7 +184,9 @@ public class StreamMediaLifecycleServiceImpl implements StreamMediaLifecycleServ
                                     || session.getStatus() != StreamSessionStatus.LIVE
                                     || !command.mediaSourceId().equals(session.getMediaSourceId())
                                     || command.mediaSourceType() != session.getMediaSourceType()
-                                    || history.existsByMediaEventId(command.mediaEventId()))
+                                    || (command.mediaEventId() != null
+                                            && history.existsByMediaEventId(
+                                                    command.mediaEventId())))
                                 return result(session, command, false);
                             if (matches(
                                     media.getIngestSource(command.ingestKeyId()).orElse(null),
@@ -178,7 +209,7 @@ public class StreamMediaLifecycleServiceImpl implements StreamMediaLifecycleServ
                                     session.getId(),
                                     StreamSessionStatus.LIVE,
                                     StreamSessionStatus.RECONNECTING,
-                                    "OBS disconnected",
+                                    reasonOrDefault(reason, "OBS disconnected"),
                                     command.mediaSourceId(),
                                     command.mediaEventId());
                             return result(session, command, true);
@@ -247,15 +278,19 @@ public class StreamMediaLifecycleServiceImpl implements StreamMediaLifecycleServ
                 && command.mediaSourceType() == source.sourceType();
     }
 
-    private void validate(MediaIngestEventCommand command) {
+    private void validate(MediaIngestEventCommand command, boolean requireEventId) {
         if (command == null
                 || command.ingestKeyId() == null
-                || command.mediaEventId() == null
+                || (requireEventId && command.mediaEventId() == null)
                 || command.mediaSourceId() == null
                 || command.mediaSourceType() == null
                 || !command.mediaSourceType().isPublisher()) {
             throw new AppException(ErrorCode.STREAM_REQUEST_INVALID);
         }
+    }
+
+    private String reasonOrDefault(String value, String fallback) {
+        return value == null || value.isBlank() ? fallback : value;
     }
 
     private MediaEventResponse result(

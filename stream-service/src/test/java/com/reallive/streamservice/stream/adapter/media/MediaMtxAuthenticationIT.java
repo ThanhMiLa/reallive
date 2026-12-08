@@ -107,8 +107,7 @@ class MediaMtxAuthenticationIT {
                                 .timeout(Duration.ofSeconds(5))
                                 .build(),
                         HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, callbackResponse.statusCode());
-        assertEquals("IGNORED", mapper.readTree(callbackResponse.body()).path("result").path("outcome").asString());
+        assertEquals(401, callbackResponse.statusCode());
 
         Path configPath =
                 Files.exists(repository.resolve("media-server/config/mediamtx.yml"))

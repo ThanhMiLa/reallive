@@ -1,12 +1,19 @@
-package com.reallive.streamservice.stream.dto.request;
+package com.reallive.streamservice.stream.adapter.kafka.message;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 
 import java.time.Instant;
 import java.util.UUID;
 
-public record MediaEventRequest(
+public record MediaIngestEventMessage(
+        @NotNull
+        @Min(1)
+        @Max(1)
+        Integer schemaVersion,
+
         @NotNull
         UUID eventId,
 

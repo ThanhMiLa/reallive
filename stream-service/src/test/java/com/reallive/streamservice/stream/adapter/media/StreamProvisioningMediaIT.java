@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.when;
 
+import com.github.dockerjava.api.model.PortBinding;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.MACSigner;
@@ -43,6 +44,8 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.Network;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -72,7 +75,12 @@ import java.util.function.BooleanSupplier;
 
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT,
-        properties = {})
+        properties = {
+            "spring.kafka.admin.auto-create=true",
+            "spring.kafka.listener.auto-startup=true",
+            "stream.media.ingest-kafka.consumer-enabled=true",
+            "stream.reconciliation.enabled=true"
+        })
 @ImportAutoConfiguration(FlywayAutoConfiguration.class)
 @ActiveProfiles("test")
 @Testcontainers
@@ -82,11 +90,51 @@ class StreamProvisioningMediaIT extends PostgresIntegrationTestSupport {
 
     private static final String SCHEMA = newSchema();
     private static final int STREAM_PORT = freePort();
+    private static final int KAFKA_PORT = freePort();
+    private static final Network MEDIA_NETWORK = Network.newNetwork();
     private static final Path REPOSITORY =
             Files.exists(Path.of("media-server/config/mediamtx.yml"))
                             || Files.exists(Path.of("media-server/mediamtx.yml"))
                     ? Path.of(".").toAbsolutePath()
                     : Path.of("..").toAbsolutePath();
+
+    @Container
+    private static final GenericContainer<?> KAFKA =
+            new GenericContainer<>(DockerImageName.parse("apache/kafka:4.2.1"))
+                    .withNetwork(MEDIA_NETWORK)
+                    .withNetworkAliases("kafka")
+                    .withExposedPorts(9092)
+                    .withCreateContainerCmdModifier(
+                            command ->
+                                    command.getHostConfig()
+                                            .withPortBindings(
+                                                    PortBinding.parse(
+                                                            "127.0.0.1:" + KAFKA_PORT + ":9092")))
+                    .withEnv("KAFKA_NODE_ID", "1")
+                    .withEnv("KAFKA_PROCESS_ROLES", "broker,controller")
+                    .withEnv("CLUSTER_ID", "MkU3OEVBNTcwNTJENDM2Qk")
+                    .withEnv(
+                            "KAFKA_LISTENERS",
+                            "INTERNAL://:19092,EXTERNAL://:9092,CONTROLLER://:29093")
+                    .withEnv(
+                            "KAFKA_ADVERTISED_LISTENERS",
+                            "INTERNAL://kafka:19092,EXTERNAL://127.0.0.1:" + KAFKA_PORT)
+                    .withEnv(
+                            "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP",
+                            "INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT")
+                    .withEnv("KAFKA_INTER_BROKER_LISTENER_NAME", "INTERNAL")
+                    .withEnv("KAFKA_CONTROLLER_LISTENER_NAMES", "CONTROLLER")
+                    .withEnv("KAFKA_CONTROLLER_QUORUM_VOTERS", "1@kafka:29093")
+                    .withEnv("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", "1")
+                    .withEnv("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1")
+                    .withEnv("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1")
+                    .withEnv("KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR", "1")
+                    .withEnv("KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR", "1")
+                    .withEnv("KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", "0")
+                    .withEnv("KAFKA_AUTO_CREATE_TOPICS_ENABLE", "false")
+                    .waitingFor(
+                            Wait.forLogMessage(".*Kafka Server started.*", 1)
+                                    .withStartupTimeout(Duration.ofSeconds(60)));
 
     @Container
     private static final GenericContainer<?> MEDIA =
@@ -95,6 +143,8 @@ class StreamProvisioningMediaIT extends PostgresIntegrationTestSupport {
                                     System.getProperty(
                                             "stream.media.test-image",
                                             "reallive-media-server:1.21.2")))
+                    .dependsOn(KAFKA)
+                    .withNetwork(MEDIA_NETWORK)
                     .withCreateContainerCmdModifier(
                             command ->
                                     command.withEntrypoint(
@@ -117,11 +167,8 @@ class StreamProvisioningMediaIT extends PostgresIntegrationTestSupport {
                             "http://host.docker.internal:"
                                     + STREAM_PORT
                                     + "/stream/internal/api/media/restore-ingest-paths")
-                    .withEnv(
-                            "STREAM_MEDIA_CALLBACK_URL",
-                            "http://host.docker.internal:"
-                                    + STREAM_PORT
-                                    + "/stream/internal/api/media-events")
+                    .withEnv("STREAM_MEDIA_KAFKA_BOOTSTRAP_SERVERS", "kafka:19092")
+                    .withEnv("STREAM_MEDIA_INGEST_TOPIC", "stream.media.ingest-events.v1")
                     .withExposedPorts(1935, 8888, 9997);
 
     @Autowired private MediaServerAdapter media;
@@ -148,6 +195,7 @@ class StreamProvisioningMediaIT extends PostgresIntegrationTestSupport {
         configureDatabase(registry, SCHEMA);
         registry.add("server.port", () -> STREAM_PORT);
         registry.add("server.servlet.context-path", () -> "/stream");
+        registry.add("spring.kafka.bootstrap-servers", () -> "127.0.0.1:" + KAFKA_PORT);
         registry.add(
                 "stream.media.control-api.base-url",
                 () -> "http://127.0.0.1:" + MEDIA.getMappedPort(9997));
@@ -183,6 +231,7 @@ class StreamProvisioningMediaIT extends PostgresIntegrationTestSupport {
     @AfterAll
     static void cleanup() throws SQLException {
         dropSchema(SCHEMA);
+        MEDIA_NETWORK.close();
     }
 
     @Test
@@ -213,6 +262,54 @@ class StreamProvisioningMediaIT extends PostgresIntegrationTestSupport {
                     Duration.ofSeconds(25), "The original OBS key did not publish after media restart");
             assertEquals(StreamSessionStatus.LIVE,
                     sessions.findSlotOccupyingByChannelId(channel).orElseThrow().getStatus());
+        } finally {
+            publisher.destroy();
+            if (!publisher.waitFor(3, TimeUnit.SECONDS)) {
+                publisher.destroyForcibly();
+            }
+        }
+    }
+
+    @Test
+    void mediaCrashWhileLiveReconcilesZombieSessionToReconnectingAfterRestore() throws Exception {
+        String cookie = accountCookie(owner);
+        request("PUT", "/api/streams/me/setup", cookie, null,
+                Map.of("title", "Crash recovery", "categoryId", category), 200);
+        JsonNode issued = awaitSetupReady(cookie);
+        String streamKey = issued.path("streamKey").asString();
+        UUID ingestKeyId = UUID.fromString(streamKey.split("\\?token=")[0]);
+
+        Process publisher = publish(issued.path("serverUrl").asString() + "/" + streamKey);
+        UUID sessionId;
+        try {
+            await(() -> publisher.isAlive()
+                            && sessions.findSlotOccupyingByChannelId(channel).isPresent(),
+                    Duration.ofSeconds(25),
+                    "Publisher did not create LIVE session before crash");
+            sessionId = sessions.findSlotOccupyingByChannelId(channel).orElseThrow().getId();
+            String started = media.getServerInfo().started();
+
+            assertEquals(
+                    0, MEDIA.execInContainer("sh", "-c", "kill -KILL $(pidof mediamtx)").getExitCode());
+            await(() -> {
+                try {
+                    return !started.equals(media.getServerInfo().started())
+                            && media.getIngestPath(ingestKeyId).isPresent();
+                } catch (RuntimeException exception) {
+                    return false;
+                }
+            }, Duration.ofSeconds(25), "MediaMTX did not recover ingest path after SIGKILL");
+
+            await(() -> sessions.findById(sessionId)
+                            .map(session -> session.getStatus() == StreamSessionStatus.RECONNECTING)
+                            .orElse(false),
+                    Duration.ofSeconds(15),
+                    "Restart reconciliation did not move zombie LIVE session to RECONNECTING");
+
+            var statusHistory = history.findByStreamIdOrderByCreatedAtAscIdAsc(sessionId);
+            assertEquals(
+                    "Media server restarted without offline event",
+                    statusHistory.getLast().getReason());
         } finally {
             publisher.destroy();
             if (!publisher.waitFor(3, TimeUnit.SECONDS)) {

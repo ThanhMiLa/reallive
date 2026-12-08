@@ -11,8 +11,10 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 @Repository
@@ -61,4 +63,13 @@ public interface ChannelStreamConfigRepository
             """)
     List<UUID> findChannelIdsWithIngestKeyByStatus(
             @Param("status") ChannelStreamConfigStatus status);
+
+    @Query(
+            """
+            SELECT c.currentIngestKeyId
+            FROM ChannelStreamConfigEntity c
+            WHERE c.status = 'ACTIVE'
+              AND c.currentIngestKeyId IN :ingestKeyIds
+            """)
+    Set<UUID> findActiveIngestKeyIdsIn(@Param("ingestKeyIds") Collection<UUID> ingestKeyIds);
 }

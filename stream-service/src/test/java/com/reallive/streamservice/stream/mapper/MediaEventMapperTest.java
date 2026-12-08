@@ -3,8 +3,8 @@ package com.reallive.streamservice.stream.mapper;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.reallive.streamservice.common.exception.AppException;
+import com.reallive.streamservice.stream.adapter.kafka.message.MediaIngestEventMessage;
 import com.reallive.streamservice.stream.dto.MediaEventOutcome;
-import com.reallive.streamservice.stream.dto.request.MediaEventRequest;
 import com.reallive.streamservice.stream.entity.enums.MediaSourceType;
 import com.reallive.streamservice.stream.entity.enums.StreamSessionStatus;
 
@@ -39,10 +39,10 @@ class MediaEventMapperTest {
         UUID sourceId = UUID.randomUUID();
         Instant now = Instant.parse("2026-10-27T10:15:30.000Z");
 
-        var request =
-                new MediaEventRequest(
-                        eventId, "ONLINE", "ingest/" + ingestKeyId, sourceId, "rtmpsConn", now);
-        var command = mapper.toIngestCommand(request);
+        var message =
+                new MediaIngestEventMessage(
+                        1, eventId, "ONLINE", "ingest/" + ingestKeyId, sourceId, "rtmpsConn", now);
+        var command = mapper.toIngestCommand(message);
 
         assertEquals(ingestKeyId, command.ingestKeyId());
         assertEquals(eventId, command.mediaEventId());
@@ -51,8 +51,8 @@ class MediaEventMapperTest {
         assertEquals(now.atZone(ZoneOffset.UTC).toLocalDateTime(), command.occurredAt());
 
         var nonPublisher =
-                new MediaEventRequest(
-                        eventId, "ONLINE", "ingest/" + ingestKeyId, sourceId, "rtmpSource", now);
+                new MediaIngestEventMessage(
+                        1, eventId, "ONLINE", "ingest/" + ingestKeyId, sourceId, "rtmpSource", now);
         assertThrows(AppException.class, () -> mapper.toIngestCommand(nonPublisher));
     }
 

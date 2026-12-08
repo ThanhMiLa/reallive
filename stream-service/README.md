@@ -33,7 +33,7 @@ The development profile defaults to `http://localhost:8082/stream`, PostgreSQL a
 ./mvnw spring-boot:run -Dspring-boot.run.profiles=dev
 ```
 
-`application-dev.yaml` includes the database, JPA/Flyway, Redis, Kafka producer, access-token cookie and downstream service settings. Flyway is enabled and Hibernate validates the schema. Migrations V1–V6 under `src/main/resources/db/migration` maintain the schema. V4 adds thumbnail scheduling; V6 reduces the streaming model to channel settings, sessions and status history. V5 is retained as migration history.
+`application-dev.yaml` includes the database, JPA/Flyway, Redis, Kafka admin/consumer/producer, access-token cookie and downstream service settings. Flyway is enabled and Hibernate validates the schema. Migrations V1–V6 under `src/main/resources/db/migration` maintain the schema. V4 adds thumbnail scheduling; V6 reduces the streaming model to channel settings, sessions and status history. V5 is retained as migration history.
 
 ## Validation
 
@@ -43,7 +43,7 @@ The development profile defaults to `http://localhost:8082/stream`, PostgreSQL a
 
 Tests use H2 for HTTP/application checks and isolated PostgreSQL 17 Testcontainers for Flyway, persistence and concurrency checks. Docker is required. Redis authorities are mocked; test media keys are generated in memory, so application credentials are not required. The real-MediaMTX integration tests (`MediaMtxAuthenticationIT`, `StreamProvisioningMediaIT`, `StreamViewerPresenceMediaIT`) are opt-in as described below.
 
-## Synchronous persistent stream keys (V6)
+## Persistent stream keys and asynchronous Kafka ingest (V6)
 
 See [architecture and workflow](../docs/architecture/Streaming%20Architecture%20and%20Flow.md).
 
@@ -51,18 +51,19 @@ See [architecture and workflow](../docs/architecture/Streaming%20Architecture%20
 - GET `/stream/api/streams/me/setup`: lazy DRAFT settings, never returns credentials. PUT saves title/category and updates the active session, without issuing a key.
 - POST `/stream/api/streams/me/stream-key`: synchronously closes the previous broadcast, kicks the old publisher, deletes the old ingest and creates a new ingest. Returns `200` with `channelId`, `serverUrl`, `streamKey` once. No idempotency header or operation polling. A later call always replaces the key.
 - Copying the key or leaving the manager clears its local UI state. GET/Save/reload never return a previous key. Keys already configured in OBS continue working across sessions until replacement.
-- Media callbacks POST `/stream/internal/api/media-events` process ONLINE/OFFLINE synchronously and return `200` APPLIED/IGNORED. OBS Start creates LIVE only after playback is ready; Stop starts a 60s grace. The reconnect scheduler expires sessions directly.
-- Three business tables: channel_stream_configs, stream_sessions, stream_status_history. No credential/token persistence, operation queue, media recovery worker, runtime-state table, advisory lock or lease. Config row locks precede session locks and remain held through bounded Control API calls.
+- Media ingest lifecycle events (`ONLINE`/`OFFLINE`) are published asynchronously by `media-server`'s `media_hook.py` directly to Kafka topic `stream.media.ingest-events.v1` (key = `ingestKeyId`). `MediaIngestEventConsumer` validates records against the `media-ingest-event.v1.json` contract, commits offsets per record (`ack-mode: record`), and calls `StreamMediaLifecycleServiceImpl.onOnline()` / `onOffline()`. Invalid payloads go directly to `stream.media.ingest-events.v1.dlt`; transient errors retry twice (1s backoff) before moving to DLT. OBS Start creates LIVE only after playback is ready; Stop starts a 60s grace. The reconnect scheduler expires sessions directly.
+- `StreamMediaReconciliationScheduler` runs alongside Kafka (enabled by default in `dev`, configurable via `stream.reconciliation.*`) every `15s` on a dedicated `reconciliationTaskScheduler` thread pool, comparing MediaMTX `/v3/paths/list` and `/v3/config/paths/list` against `LIVE` sessions and `ACTIVE` ingest keys. Periodic sweeps confirm drift across at least two observations (`15s` grace for missing `ONLINE`/`OFFLINE`, `30s` for orphan `live/*` paths) and apply repairs through `StreamMediaLifecycleServiceImpl` locks to stay idempotent with late Kafka deliveries.
+- Three business tables: channel_stream_configs, stream_sessions, stream_status_history. No credential/token persistence, operation queue, runtime-state table, advisory lock or lease. Config row locks precede session locks and remain held through bounded Control API calls.
 - RSA keys must remain stable. Configure `STREAM_MEDIA_PRIVATE_KEY_BASE64`, `STREAM_MEDIA_PUBLIC_KEY_BASE64`, RTMP/HLS/Control URLs. AES credential encryption is no longer required.
 - Media errors return immediately; DB rollback cannot undo media changes. Interrupted key replacement may require a fresh key request or manual path cleanup. MediaMTX startup restores existing active ingest paths through the callback below; it does not recover other interrupted lifecycle operations.
 
 ### MediaMTX startup recovery
 
-MediaMTX calls `POST /stream/internal/api/media/restore-ingest-paths` directly after its Control API becomes available. Stream Service recreates missing `ingest/{currentIngestKeyId}` paths for `ACTIVE` channel configurations, preserving the stream key already configured in OBS. Each channel is rechecked under its config row lock, serializing recovery with key replacement/blocking. `DRAFT`/`BLOCKED` configurations are skipped; no playback path or session is created by recovery.
+MediaMTX calls `POST /stream/internal/api/media/restore-ingest-paths` directly after its Control API becomes available. Stream Service recreates missing `ingest/{currentIngestKeyId}` paths for `ACTIVE` channel configurations, preserving the stream key already configured in OBS. Each channel is rechecked under its config row lock, serializing recovery with key replacement/blocking. `DRAFT`/`BLOCKED` configurations are skipped; recovery itself creates no playback paths or sessions, and after restoration completes it emits an internal event so `StreamMediaReconciliationScheduler` (when enabled) asynchronously transitions orphaned `LIVE` sessions from the restarted MediaMTX process into `RECONNECTING`.
 
 The endpoint accepts no body or account/service credentials and is not routed through Gateway. A successful response is `200`, with `result.restoredChannels` counting paths ensured, including paths already present. Calls are idempotent. On failure, previously ensured paths remain configured and the startup caller can retry the request. See the [startup callback contract](../docs/contracts/streaming/README.md).
 
-The media container entrypoint retries while Stream Service is unavailable, then stops calling after recovery succeeds. There is no recovery scheduler in Stream Service. Container health remains pending/unhealthy until recovery succeeds. When starting the local stack, start Stream Service before waiting for media health, or use `docker compose up -d media-server`, start Stream Service, then wait for media readiness. RSA signing keys must remain stable for the original OBS token to remain valid.
+The media container entrypoint retries while Stream Service is unavailable, then stops calling after recovery succeeds. MediaMTX startup recovery still requires this endpoint, while periodic `StreamMediaReconciliationScheduler` sweeps repair missed `ONLINE`/`OFFLINE` events and orphan playback paths in the background. Container health remains pending/unhealthy until recovery succeeds. When starting the local stack, start Stream Service before waiting for media health, or use `docker compose up -d media-server`, start Stream Service, then wait for media readiness. RSA signing keys must remain stable for the original OBS token to remain valid.
 
 ### Migration and verification
 

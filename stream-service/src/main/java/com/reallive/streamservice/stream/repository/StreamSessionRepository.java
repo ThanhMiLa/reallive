@@ -1,5 +1,6 @@
 package com.reallive.streamservice.stream.repository;
 
+import com.reallive.streamservice.stream.dto.LiveSessionReconciliationSnapshot;
 import com.reallive.streamservice.stream.dto.StreamPresenceSessionSnapshot;
 import com.reallive.streamservice.stream.entity.StreamSessionEntity;
 import com.reallive.streamservice.stream.entity.enums.StreamSessionStatus;
@@ -105,6 +106,20 @@ public interface StreamSessionRepository extends JpaRepository<StreamSessionEnti
             ORDER BY s.createdAt DESC
             """)
     List<StreamSessionEntity> findCurrentByOwnerUserId(@Param("ownerUserId") UUID ownerUserId);
+
+    @Query(
+            """
+            SELECT NEW com.reallive.streamservice.stream.dto.LiveSessionReconciliationSnapshot(
+                    s.id,
+                    s.channelId,
+                    s.ingestKeyId,
+                    s.mediaSourceId,
+                    s.mediaSourceType)
+            FROM StreamSessionEntity s
+            WHERE s.status = 'LIVE'
+            ORDER BY s.id ASC
+            """)
+    List<LiveSessionReconciliationSnapshot> findLiveReconciliationSnapshots();
 
     @Query(
             """

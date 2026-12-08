@@ -7,9 +7,11 @@ services:
       service: media-server
     environment:
       MTX_AUTHJWTJWKS: http://host.docker.internal:18082/stream/internal/api/media/jwks
-      STREAM_MEDIA_CALLBACK_URL: http://host.docker.internal:18082/stream/internal/api/media-events
+      STREAM_MEDIA_KAFKA_BOOTSTRAP_SERVERS: ""
       # Fixture owns its paths explicitly and has no channel database to restore.
       STREAM_MEDIA_STARTUP_CALLBACK_URL: ""
+    networks:
+      - default
 
   media-edge:
     extends:
@@ -22,3 +24,7 @@ services:
     depends_on:
       media-server:
         condition: service_healthy
+
+networks:
+  data:
+    driver: bridge

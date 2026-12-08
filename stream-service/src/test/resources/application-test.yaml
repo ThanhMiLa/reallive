@@ -19,14 +19,40 @@ spring:
   flyway:
     enabled: false
 
+  kafka:
+    bootstrap-servers: localhost:9092
+    admin:
+      auto-create: false
+    consumer:
+      group-id: stream.media-ingest.v1
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      max-poll-records: 1
+    listener:
+      auto-startup: false
+      ack-mode: record
+      missing-topics-fatal: true
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+
 auth:
   cookie:
     access-token:
       name: access_token
 
 stream:
+  media:
+    ingest-kafka:
+      consumer-enabled: false
+      topic: stream.media.ingest-events.v1
+      dead-letter-topic: stream.media.ingest-events.v1.dlt
   lifecycle:
     reconnect-sweep-enabled: false
+  reconciliation:
+    enabled: false
   thumbnail:
     enabled: false
     worker-base-url: http://127.0.0.1:1

@@ -4,7 +4,7 @@ Khi một phiên livestream mới lên `LIVE`, mỗi follower đủ điều ki�
 
 ## 1. Điểm tích hợp trong Stream Service
 
-MediaMTX chạy `runOnOnline` cho đường dẫn `ingest/{ingestKeyId}`. Script `media_hook.py` gửi `ONLINE` đến `/stream/internal/api/media-events` và dùng lại `eventId` nếu phải gửi lại cùng callback. `MediaEventController` gọi `onOnline()` trực tiếp. [Cấu hình MediaMTX](../../media-server/config/mediamtx.yml) · [Media hook](../../media-server/hooks/media_hook.py) · [MediaEventController](../../stream-service/src/main/java/com/reallive/streamservice/stream/controller/media/MediaEventController.java)
+MediaMTX chạy `runOnOnline` cho đường dẫn `ingest/{ingestKeyId}`. Script `media_hook.py` phát sự kiện `ONLINE` lên topic Kafka `stream.media.ingest-events.v1` (partition key `ingestKeyId`) và dùng lại `eventId` nếu phải gửi lại cùng sự kiện. `MediaIngestEventConsumer` đọc message và gọi `onOnline()` trực tiếp. [Cấu hình MediaMTX](../../media-server/config/mediamtx.yml) · [Media hook](../../media-server/hooks/media_hook.py) · [MediaIngestEventConsumer](../../stream-service/src/main/java/com/reallive/streamservice/stream/adapter/kafka/MediaIngestEventConsumer.java)
 
 Stream Service kiểm tra điều kiện phát trước khi vào transaction. Trong `onlineInTransaction()`, service bỏ qua sự kiện trùng, kiểm tra nguồn ingest và xác nhận playback sẵn sàng trước khi lưu session `LIVE` và ghi lịch sử trạng thái. Nếu reconnect hợp lệ, service dùng lại `sessionId`. Điểm đề xuất để ghi `StreamStarted` nằm sau bước lưu session và lịch sử, trong cùng transaction và chỉ khi `creating` là `true`. [StreamMediaLifecycleServiceImpl](../../stream-service/src/main/java/com/reallive/streamservice/stream/service/impl/StreamMediaLifecycleServiceImpl.java)
 
