@@ -4,8 +4,6 @@
   <img src="web-app/src/assets/RealLive-logo.svg" alt="RealLive" width="280" />
 </p>
 
-**Distributed Live Streaming Platform**
-
 <p>
   <img src="https://img.shields.io/badge/Spring_Boot-4.1.1-6DB33F?logo=springboot" alt="Spring Boot 4.1.1" />
   <img src="https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white" alt="Java 21" />
