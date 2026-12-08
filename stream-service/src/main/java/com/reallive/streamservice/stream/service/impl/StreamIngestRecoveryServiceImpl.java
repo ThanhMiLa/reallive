@@ -1,6 +1,7 @@
 package com.reallive.streamservice.stream.service.impl;
 
 import com.reallive.streamservice.stream.adapter.media.MediaServerAdapter;
+import com.reallive.streamservice.stream.dto.MediaIngestPathsRestoredEvent;
 import com.reallive.streamservice.stream.entity.enums.ChannelStreamConfigStatus;
 import com.reallive.streamservice.stream.repository.ChannelStreamConfigRepository;
 import com.reallive.streamservice.stream.service.StreamIngestRecoveryService;
@@ -9,6 +10,7 @@ import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
 
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -21,6 +23,7 @@ public class StreamIngestRecoveryServiceImpl implements StreamIngestRecoveryServ
     ChannelStreamConfigRepository configs;
     MediaServerAdapter media;
     PlatformTransactionManager transactionManager;
+    ApplicationEventPublisher eventPublisher;
 
     @Override
     public int restoreIngestPaths() {
@@ -42,6 +45,7 @@ public class StreamIngestRecoveryServiceImpl implements StreamIngestRecoveryServ
                 restored++;
             }
         }
+        eventPublisher.publishEvent(new MediaIngestPathsRestoredEvent(restored));
         return restored;
     }
 }
