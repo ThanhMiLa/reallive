@@ -23,31 +23,6 @@ public class ChannelClientResolver {
     ChannelClient channelClient;
     ObjectMapper objectMapper;
 
-    public boolean updateChannelProfile(UUID streamerId, String name, String avatarUrl) {
-        UpdateChannelProfileRequest request = UpdateChannelProfileRequest.builder()
-                .name(name)
-                .avatarUrl(avatarUrl)
-                .build();
-        ResponseEntity<ApiResponse<Boolean>> response;
-        try {
-            response = channelClient.updateChannelProfile(streamerId, request);
-        } catch (FeignException exception) {
-            throw new AppException(switch (exception.status()) {
-                case 400 -> ErrorCode.CHANNEL_REQUEST_INVALID;
-                case 404 -> ErrorCode.CHANNEL_NOT_FOUND;
-                default -> ErrorCode.CHANNEL_SERVICE_UNAVAILABLE;
-            });
-        }
-        ApiResponse<Boolean> body = response == null ? null : response.getBody();
-        if (response == null || !response.getStatusCode().is2xxSuccessful()
-                || body == null || body.getStatus() != 200 || body.getCode() != 1000
-                || !Boolean.TRUE.equals(body.getResult())) {
-            throw new AppException(ErrorCode.CHANNEL_SERVICE_UNAVAILABLE);
-        }
-        return true;
-    }
-
-
     public boolean validateCategories(Set<UUID> categoryIds) {
         ValidateCategoriesRequest request = ValidateCategoriesRequest.builder()
                 .categoryIds(categoryIds)

@@ -43,8 +43,10 @@ class InternalEndpointSecurityTest {
             "GET, /internal/api/streamers/by-user/id/active",
             "GET, /internal/api/streamers/by-user/id/streaming-eligibility",
             "GET, /internal/api/users/id/category-preferences",
+            "GET, /internal/api/users/id/channel-profile",
             "GET, /internal/api/users/id/chat-profile",
-            "POST, /internal/api/users/chat-profiles"
+            "POST, /internal/api/users/chat-profiles",
+            "PATCH, /internal/api/users/id/channel-profile"
     })
     void internalCallsBypassAllTokenVerification(String method, String path) throws Exception {
         mvc.perform(request(HttpMethod.valueOf(method), path))
@@ -54,7 +56,7 @@ class InternalEndpointSecurityTest {
                         .header("Authorization", "Bearer malformed")
                         .header("X-Internal-Token", "ignored"))
                 .andExpect(status().isOk()).andExpect(content().string("internal"));
-        HttpMethod unsupportedMethod = method.equals("GET") ? HttpMethod.POST : HttpMethod.GET;
+        HttpMethod unsupportedMethod = "POST".equals(method) ? HttpMethod.GET : HttpMethod.POST;
         mvc.perform(request(unsupportedMethod, path)).andExpect(status().isUnauthorized());
         verifyNoInteractions(decoder, authorities);
     }
@@ -85,6 +87,12 @@ class InternalEndpointSecurityTest {
 
         @RequestMapping(path = "/internal/api/users/chat-profiles", method = RequestMethod.POST)
         String internalBatch() { return "internal"; }
+
+        @RequestMapping(path = "/internal/api/users/id/channel-profile",
+                method = {RequestMethod.GET, RequestMethod.PATCH})
+        String internalChannelProfile() {
+            return "internal";
+        }
 
         @RequestMapping(path = "/internal/api/users/id/chat-profile", method = RequestMethod.GET)
         String internal3() {

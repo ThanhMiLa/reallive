@@ -58,6 +58,9 @@ public class ProfileEntity extends BaseEntity {
     @Column(name = "dob")
     LocalDate dob;
 
+    @Column(name = "profile_version", nullable = false)
+    long profileVersion;
+
     @Override
     public final boolean equals(Object other) {
         if (this == other) {

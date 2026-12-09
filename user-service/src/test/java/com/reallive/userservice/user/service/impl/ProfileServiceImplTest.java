@@ -3,13 +3,15 @@ package com.reallive.userservice.user.service.impl;
 import com.reallive.userservice.auth.entity.UserEntity;
 import com.reallive.userservice.auth.entity.RoleEntity;
 import com.reallive.userservice.auth.entity.UserStatus;
-import com.reallive.userservice.client.channel.ChannelClientResolver;
 import com.reallive.userservice.common.exception.AppException;
 import com.reallive.userservice.common.exception.ErrorCode;
 import com.reallive.userservice.common.service.R2StorageService;
 import com.reallive.userservice.streamer.entity.StreamerEntity;
 import com.reallive.userservice.streamer.repository.StreamerRepository;
+import com.reallive.userservice.user.adapter.kafka.UserProfileEventPublisher;
+import com.reallive.userservice.user.adapter.kafka.message.UserProfileUpdatedMessage;
 import com.reallive.userservice.user.dto.request.UpdateProfileRequest;
+import com.reallive.userservice.user.dto.response.ChannelProfileSyncResponse;
 import com.reallive.userservice.user.dto.response.UserProfileResponse;
 import com.reallive.userservice.user.entity.ProfileEntity;
 import com.reallive.userservice.user.mapper.ProfileMapper;
@@ -18,9 +20,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.mapstruct.factory.Mappers;
+import org.mockito.ArgumentCaptor;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -37,13 +38,13 @@ import javax.imageio.ImageIO;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -59,7 +60,7 @@ class ProfileServiceImplTest {
     private ProfileServiceImpl profileService;
     private R2StorageService storage;
     private StreamerRepository streamerRepository;
-    private ChannelClientResolver channelClientResolver;
+    private UserProfileEventPublisher userProfileEventPublisher;
     private UserEntity user;
 
     @BeforeEach
@@ -67,9 +68,9 @@ class ProfileServiceImplTest {
         profileRepository = mock(ProfileRepository.class);
         storage = mock(R2StorageService.class);
         streamerRepository = mock(StreamerRepository.class);
-        channelClientResolver = mock(ChannelClientResolver.class);
+        userProfileEventPublisher = mock(UserProfileEventPublisher.class);
         profileService = new ProfileServiceImpl(profileRepository, storage, Mappers.getMapper(ProfileMapper.class),
-                streamerRepository, channelClientResolver);
+                streamerRepository, userProfileEventPublisher);
         user = UserEntity.builder()
                 .id(UUID.randomUUID())
                 .email("viewer@example.com")
@@ -123,7 +124,7 @@ class ProfileServiceImplTest {
                 () -> profileService.updateMyProfile(user.getId(), new UpdateProfileRequest()));
 
         assertEquals(ErrorCode.PROFILE_UPDATE_EMPTY, exception.getErrorCode());
-        verifyNoInteractions(profileRepository, storage);
+        verifyNoInteractions(profileRepository, storage, userProfileEventPublisher);
     }
 
     @Test
@@ -136,11 +137,11 @@ class ProfileServiceImplTest {
                 () -> profileService.updateMyProfile(user.getId(), request));
 
         assertEquals(ErrorCode.AVATAR_INVALID, exception.getErrorCode());
-        verifyNoInteractions(profileRepository, storage);
+        verifyNoInteractions(profileRepository, storage, userProfileEventPublisher);
     }
 
     @Test
-    void updateDisplayNamePreservesOmittedFields() {
+    void updateDisplayNamePreservesOmittedFieldsAndPublishesEvent() {
         ProfileEntity profile = profileForUpdate();
         UpdateProfileRequest request = new UpdateProfileRequest();
         request.setDisplayName("  New Viewer  ");
@@ -152,13 +153,26 @@ class ProfileServiceImplTest {
         assertEquals(LocalDate.of(2000, 1, 1), response.getDob());
         assertEquals(user.getEmail(), response.getEmail());
         assertEquals(user.getCreatedAt(), response.getCreatedAt());
+        assertEquals(1L, profile.getProfileVersion());
         verify(profileRepository).save(profile);
         verify(streamerRepository).findByUserId(user.getId());
-        verifyNoInteractions(storage, channelClientResolver);
+        ArgumentCaptor<UserProfileUpdatedMessage> messageCaptor =
+                ArgumentCaptor.forClass(UserProfileUpdatedMessage.class);
+        verify(userProfileEventPublisher).publish(messageCaptor.capture());
+        UserProfileUpdatedMessage published = messageCaptor.getValue();
+        assertEquals(1, published.schemaVersion());
+        assertNotNull(published.eventId());
+        assertEquals(user.getId(), published.userId());
+        assertNull(published.streamerId());
+        assertEquals("New Viewer", published.displayName());
+        assertEquals(profile.getAvatarUrl(), published.avatarUrl());
+        assertEquals(1L, published.profileVersion());
+        assertNotNull(published.occurredAt());
+        verifyNoInteractions(storage);
     }
 
     @Test
-    void updateDobPreservesDisplayNameAndAvatar() {
+    void updateDobPreservesDisplayNameAndAvatarWithoutIncrementingVersionOrPublishing() {
         ProfileEntity profile = profileForUpdate();
         when(streamerRepository.findByUserId(user.getId())).thenReturn(Optional.of(
                 StreamerEntity.builder().id(UUID.randomUUID()).user(user).build()));
@@ -170,7 +184,8 @@ class ProfileServiceImplTest {
         assertEquals(LocalDate.of(2001, 2, 3), response.getDob());
         assertEquals("Viewer", response.getDisplayName());
         assertEquals(profile.getAvatarUrl(), response.getAvatarUrl());
-        verifyNoInteractions(storage, streamerRepository, channelClientResolver);
+        assertEquals(0L, profile.getProfileVersion());
+        verifyNoInteractions(storage, streamerRepository, userProfileEventPublisher);
     }
 
     @Test
@@ -180,7 +195,7 @@ class ProfileServiceImplTest {
         when(profileRepository.findByUserIdForUpdate(user.getId())).thenReturn(Optional.empty());
         AppException exception = assertThrows(AppException.class, () -> profileService.updateMyProfile(user.getId(), request));
         assertEquals(ErrorCode.PROFILE_NOT_FOUND, exception.getErrorCode());
-        verifyNoInteractions(storage);
+        verifyNoInteractions(storage, userProfileEventPublisher);
     }
 
     @Test
@@ -193,25 +208,33 @@ class ProfileServiceImplTest {
     }
 
     @Test
-    void updateUploadsNewAvatarAndRetainsOldAfterCommit() throws Exception {
+    void updateUploadsNewAvatarAndPublishesOnlyAfterCommit() throws Exception {
         ProfileEntity profile = profileForUpdate();
         prepareAvatarTransaction();
 
         UserProfileResponse response = profileService.updateMyProfile(user.getId(), avatarRequest());
 
         assertTrue(response.getAvatarUrl().matches("https://images.example.com/avatars/" + user.getId() + "/[0-9a-f-]+\\.png"));
+        assertEquals(1L, profile.getProfileVersion());
         verify(storage).upload(anyString(), any(byte[].class), eq("image/png"));
         verify(storage, never()).deleteManagedAvatar(any(), any());
         verify(storage, never()).deleteQuietly(anyString());
+        verify(streamerRepository).findByUserId(user.getId());
+        verifyNoInteractions(userProfileEventPublisher);
+
         completeTransaction(TransactionSynchronization.STATUS_COMMITTED);
         verify(storage, never()).deleteManagedAvatar(any(), any());
         verify(storage, never()).deleteQuietly(anyString());
-        verify(streamerRepository).findByUserId(user.getId());
-        verifyNoInteractions(channelClientResolver);
+        ArgumentCaptor<UserProfileUpdatedMessage> messageCaptor =
+                ArgumentCaptor.forClass(UserProfileUpdatedMessage.class);
+        verify(userProfileEventPublisher).publish(messageCaptor.capture());
+        assertNull(messageCaptor.getValue().streamerId());
+        assertEquals(response.getAvatarUrl(), messageCaptor.getValue().avatarUrl());
+        assertEquals(1L, messageCaptor.getValue().profileVersion());
     }
 
     @Test
-    void updateStreamerAvatarSynchronizesChannelUsingStreamerIdAndNewUrl() throws Exception {
+    void updateStreamerAvatarPublishesEventWithStreamerIdAndNewUrlAfterCommit() throws Exception {
         ProfileEntity profile = profileForUpdate();
         StreamerEntity streamer = StreamerEntity.builder().id(UUID.randomUUID()).user(user).build();
         when(streamerRepository.findByUserId(user.getId())).thenReturn(Optional.of(streamer));
@@ -219,45 +242,96 @@ class ProfileServiceImplTest {
 
         UserProfileResponse response = profileService.updateMyProfile(user.getId(), avatarRequest());
 
-        verify(channelClientResolver).updateChannelProfile(streamer.getId(), null, response.getAvatarUrl());
-        verifyNoMoreInteractions(channelClientResolver);
         assertEquals(profile.getAvatarUrl(), response.getAvatarUrl());
+        assertEquals(1L, profile.getProfileVersion());
         verify(profileRepository).save(profile);
+        verifyNoInteractions(userProfileEventPublisher);
+
+        completeTransaction(TransactionSynchronization.STATUS_COMMITTED);
+        ArgumentCaptor<UserProfileUpdatedMessage> messageCaptor =
+                ArgumentCaptor.forClass(UserProfileUpdatedMessage.class);
+        verify(userProfileEventPublisher).publish(messageCaptor.capture());
+        UserProfileUpdatedMessage published = messageCaptor.getValue();
+        assertEquals(streamer.getId(), published.streamerId());
+        assertEquals(profile.getDisplayName(), published.displayName());
+        assertEquals(response.getAvatarUrl(), published.avatarUrl());
+        assertEquals(1L, published.profileVersion());
+        verifyNoMoreInteractions(userProfileEventPublisher);
     }
 
-    @ParameterizedTest
-    @EnumSource(value = ErrorCode.class,
-            names = {"CHANNEL_SERVICE_UNAVAILABLE", "CHANNEL_NOT_FOUND", "CHANNEL_REQUEST_INVALID"})
-    void channelSyncFailurePreventsProfileSaveAndCleansNewUploadAfterRollback(ErrorCode errorCode) throws Exception {
+    @Test
+    void rollbackAfterUpdateDoesNotPublishKafkaEventAndCleansNewUpload() throws Exception {
         ProfileEntity profile = profileForUpdate();
         StreamerEntity streamer = StreamerEntity.builder().id(UUID.randomUUID()).user(user).build();
         when(streamerRepository.findByUserId(user.getId())).thenReturn(Optional.of(streamer));
-        doThrow(new AppException(errorCode)).when(channelClientResolver)
-                .updateChannelProfile(eq(streamer.getId()), isNull(), anyString());
         prepareAvatarTransaction();
 
-        AppException failure = assertThrows(AppException.class,
-                () -> profileService.updateMyProfile(user.getId(), avatarRequest()));
+        profileService.updateMyProfile(user.getId(), avatarRequest());
+        verifyNoInteractions(userProfileEventPublisher);
 
-        assertEquals(errorCode, failure.getErrorCode());
-        verify(profileRepository, never()).save(any());
         completeTransaction(TransactionSynchronization.STATUS_ROLLED_BACK);
+        verifyNoInteractions(userProfileEventPublisher);
         verify(storage).deleteQuietly(profile.getAvatarUrl().substring("https://images.example.com/".length()));
         verify(storage, never()).deleteManagedAvatar(any(), any());
     }
 
     @Test
-    void channelOriginatedNameUpdateDoesNotCallChannelBack() {
+    void channelOriginatedNameUpdateReturnsSyncResponseAndPublishesAfterCommit() {
         ProfileEntity profile = profileForUpdate();
-        UserProfileResponse response = profileService.updateFromChannel(user.getId(),
+        profile.setProfileVersion(2L);
+        StreamerEntity streamer = StreamerEntity.builder().id(UUID.randomUUID()).user(user).build();
+        when(streamerRepository.findByUserId(user.getId())).thenReturn(Optional.of(streamer));
+        TransactionSynchronizationManager.initSynchronization();
+
+        ChannelProfileSyncResponse response = profileService.updateFromChannel(user.getId(),
                 UpdateProfileRequest.builder().displayName("  Channel name  ").build());
-        assertEquals("Channel name", response.getDisplayName());
+
+        assertEquals(user.getId(), response.userId());
+        assertEquals("Channel name", response.displayName());
+        assertEquals(profile.getAvatarUrl(), response.avatarUrl());
+        assertEquals(3L, response.profileVersion());
         verify(profileRepository).save(profile);
-        verifyNoInteractions(streamerRepository, channelClientResolver, storage);
+        verifyNoInteractions(storage, userProfileEventPublisher);
+
+        completeTransaction(TransactionSynchronization.STATUS_COMMITTED);
+        ArgumentCaptor<UserProfileUpdatedMessage> messageCaptor =
+                ArgumentCaptor.forClass(UserProfileUpdatedMessage.class);
+        verify(userProfileEventPublisher).publish(messageCaptor.capture());
+        assertEquals(streamer.getId(), messageCaptor.getValue().streamerId());
+        assertEquals("Channel name", messageCaptor.getValue().displayName());
+        assertEquals(3L, messageCaptor.getValue().profileVersion());
     }
 
     @Test
-    void updateStreamerNameSynchronizesTrimmedNameWithoutResendingAvatar() {
+    void getChannelProfileSnapshotReturnsSynchronizedFieldsAndVersion() {
+        ProfileEntity profile = ProfileEntity.builder()
+                .user(user)
+                .displayName("Streamer")
+                .avatarUrl("https://images.example.com/avatar.png")
+                .profileVersion(4L)
+                .build();
+        when(profileRepository.findByUserId(user.getId())).thenReturn(Optional.of(profile));
+
+        ChannelProfileSyncResponse response = profileService.getChannelProfileSnapshot(user.getId());
+
+        assertEquals(user.getId(), response.userId());
+        assertEquals("Streamer", response.displayName());
+        assertEquals("https://images.example.com/avatar.png", response.avatarUrl());
+        assertEquals(4L, response.profileVersion());
+    }
+
+    @Test
+    void getChannelProfileSnapshotThrowsNotFoundWhenMissing() {
+        when(profileRepository.findByUserId(user.getId())).thenReturn(Optional.empty());
+
+        AppException exception = assertThrows(AppException.class,
+                () -> profileService.getChannelProfileSnapshot(user.getId()));
+
+        assertEquals(ErrorCode.PROFILE_NOT_FOUND, exception.getErrorCode());
+    }
+
+    @Test
+    void updateStreamerNamePublishesTrimmedNameAndExistingAvatar() {
         ProfileEntity profile = profileForUpdate();
         profile.setAvatarUrl("");
         StreamerEntity streamer = StreamerEntity.builder().id(UUID.randomUUID()).user(user).build();
@@ -268,14 +342,21 @@ class ProfileServiceImplTest {
 
         assertEquals("New streamer", response.getDisplayName());
         assertEquals("", response.getAvatarUrl());
-        verify(channelClientResolver).updateChannelProfile(streamer.getId(), "New streamer", null);
-        verifyNoMoreInteractions(channelClientResolver);
+        assertEquals(1L, profile.getProfileVersion());
         verify(profileRepository).save(profile);
+        ArgumentCaptor<UserProfileUpdatedMessage> messageCaptor =
+                ArgumentCaptor.forClass(UserProfileUpdatedMessage.class);
+        verify(userProfileEventPublisher).publish(messageCaptor.capture());
+        assertEquals(streamer.getId(), messageCaptor.getValue().streamerId());
+        assertEquals("New streamer", messageCaptor.getValue().displayName());
+        assertEquals("", messageCaptor.getValue().avatarUrl());
+        assertEquals(1L, messageCaptor.getValue().profileVersion());
+        verifyNoMoreInteractions(userProfileEventPublisher);
         verifyNoInteractions(storage);
     }
 
     @Test
-    void updateStreamerNameAndAvatarSynchronizesBothInOneCallAfterUpload() throws Exception {
+    void updateStreamerNameAndAvatarUploadsSavesAndPublishesAfterCommit() throws Exception {
         ProfileEntity profile = profileForUpdate();
         StreamerEntity streamer = StreamerEntity.builder().id(UUID.randomUUID()).user(user).build();
         when(streamerRepository.findByUserId(user.getId())).thenReturn(Optional.of(streamer));
@@ -288,28 +369,21 @@ class ProfileServiceImplTest {
 
         assertEquals("New streamer", response.getDisplayName());
         assertEquals(LocalDate.of(2001, 2, 3), response.getDob());
-        var order = inOrder(storage, channelClientResolver, profileRepository);
+        assertEquals(1L, profile.getProfileVersion());
+        var order = inOrder(storage, profileRepository);
         order.verify(storage).upload(anyString(), any(byte[].class), eq("image/png"));
-        order.verify(channelClientResolver).updateChannelProfile(streamer.getId(), "New streamer", response.getAvatarUrl());
         order.verify(profileRepository).save(profile);
-        verifyNoMoreInteractions(channelClientResolver);
-    }
+        verifyNoInteractions(userProfileEventPublisher);
 
-    @Test
-    void nameSyncFailureAbortsSaveWithoutAccessingStorage() {
-        ProfileEntity profile = profileForUpdate();
-        StreamerEntity streamer = StreamerEntity.builder().id(UUID.randomUUID()).user(user).build();
-        when(streamerRepository.findByUserId(user.getId())).thenReturn(Optional.of(streamer));
-        doThrow(new AppException(ErrorCode.CHANNEL_SERVICE_UNAVAILABLE)).when(channelClientResolver)
-                .updateChannelProfile(streamer.getId(), "New streamer", null);
-
-        AppException failure = assertThrows(AppException.class, () -> profileService.updateMyProfile(user.getId(),
-                UpdateProfileRequest.builder().displayName("New streamer").build()));
-
-        assertEquals(ErrorCode.CHANNEL_SERVICE_UNAVAILABLE, failure.getErrorCode());
-        assertEquals("https://images.example.com/old.png", profile.getAvatarUrl());
-        verify(profileRepository, never()).save(any());
-        verifyNoInteractions(storage);
+        completeTransaction(TransactionSynchronization.STATUS_COMMITTED);
+        ArgumentCaptor<UserProfileUpdatedMessage> messageCaptor =
+                ArgumentCaptor.forClass(UserProfileUpdatedMessage.class);
+        verify(userProfileEventPublisher).publish(messageCaptor.capture());
+        assertEquals(streamer.getId(), messageCaptor.getValue().streamerId());
+        assertEquals("New streamer", messageCaptor.getValue().displayName());
+        assertEquals(response.getAvatarUrl(), messageCaptor.getValue().avatarUrl());
+        assertEquals(1L, messageCaptor.getValue().profileVersion());
+        verifyNoMoreInteractions(userProfileEventPublisher);
     }
 
     @Test
@@ -321,6 +395,7 @@ class ProfileServiceImplTest {
         assertThrows(IllegalStateException.class, () -> profileService.updateMyProfile(user.getId(), avatarRequest()));
         completeTransaction(TransactionSynchronization.STATUS_ROLLED_BACK);
 
+        verifyNoInteractions(userProfileEventPublisher);
         verify(storage).deleteQuietly(profile.getAvatarUrl().substring("https://images.example.com/".length()));
         verify(storage, never()).deleteManagedAvatar(any(), any());
     }
@@ -337,8 +412,9 @@ class ProfileServiceImplTest {
                 () -> profileService.updateMyProfile(user.getId(), avatarRequest()));
         assertEquals(ErrorCode.AVATAR_UPLOAD_FAILED, exception.getErrorCode());
         assertEquals(oldUrl, profile.getAvatarUrl());
+        assertEquals(0L, profile.getProfileVersion());
         verify(profileRepository, never()).save(any());
-        verifyNoInteractions(streamerRepository, channelClientResolver);
+        verifyNoInteractions(streamerRepository, userProfileEventPublisher);
         completeTransaction(TransactionSynchronization.STATUS_ROLLED_BACK);
         verify(storage).deleteQuietly(anyString());
         verify(storage, never()).deleteManagedAvatar(any(), any());
@@ -428,6 +504,9 @@ class ProfileServiceImplTest {
     }
 
     private void completeTransaction(int status) {
+        if (status == TransactionSynchronization.STATUS_COMMITTED) {
+            TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+        }
         TransactionSynchronizationManager.getSynchronizations().forEach(callback -> callback.afterCompletion(status));
     }
 

@@ -42,6 +42,7 @@ public class SecurityConfig {
             "/internal/api/streamers/by-user/*/active",
             "/internal/api/streamers/by-user/*/streaming-eligibility",
             "/internal/api/users/*/category-preferences",
+            "/internal/api/users/*/channel-profile",
             "/internal/api/users/*/chat-profile",
             "/internal/api/users/*/status"
     };

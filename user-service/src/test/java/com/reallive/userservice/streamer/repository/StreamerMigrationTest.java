@@ -45,7 +45,7 @@ class StreamerMigrationTest {
     @Test
     void migratesFreshDatabaseAndGrantsChannelAndStreamPermissionsToStreamerRole() {
         Flyway flyway = migrations().load();
-        assertEquals(15, flyway.migrate().migrationsExecuted);
+        assertEquals(16, flyway.migrate().migrationsExecuted);
         flyway.validate();
 
         assertEquals(1, count("roles", "WHERE name = 'STREAMER'"));
@@ -74,7 +74,7 @@ class StreamerMigrationTest {
         jdbc.update("INSERT INTO " + table("user_roles") + " (user_id, role_id) VALUES (?, ?)", userId, roleId);
 
         Flyway flyway = migrations().load();
-        assertEquals(12, flyway.migrate().migrationsExecuted);
+        assertEquals(13, flyway.migrate().migrationsExecuted);
         flyway.validate();
 
         assertEquals(1, count("roles", "WHERE name = 'STREAMER'"));
@@ -104,7 +104,7 @@ class StreamerMigrationTest {
                 profileId, userId);
 
         Flyway flyway = migrations().load();
-        assertEquals(11, flyway.migrate().migrationsExecuted);
+        assertEquals(12, flyway.migrate().migrationsExecuted);
         flyway.validate();
 
         assertEquals(1, count("users", ""));
@@ -299,7 +299,7 @@ class StreamerMigrationTest {
                         + " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 streamerId, userId, oldStatus, verifiedAt, suspendedAt, suspendedUntil, "Existing moderation history");
 
-        Flyway flyway = migrations().load();
+        Flyway flyway = migrations().target("15").load();
         assertEquals(1, flyway.migrate().migrationsExecuted);
         flyway.validate();
 
@@ -316,6 +316,34 @@ class StreamerMigrationTest {
         assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("UPDATE " + table("streamers")
                 + " SET status = 'PENDING' WHERE id = ?", streamerId));
         assertEquals(0, count("streamers", "WHERE status = 'PENDING'"));
+        assertEquals(0, flyway.migrate().migrationsExecuted);
+    }
+
+    @Test
+    void addsProfileVersionDefaultZeroAndRejectsNegativeVersions() {
+        migrations().target("15").load().migrate();
+        UUID userId = UUID.randomUUID();
+        UUID profileId = UUID.randomUUID();
+        jdbc.update("INSERT INTO " + table("users") + " (id, username, email, password_hash) VALUES (?, ?, ?, ?)",
+                userId, "profile-v16-user", "profile-v16@example.com", "test-hash");
+        jdbc.update("INSERT INTO " + table("profiles")
+                        + " (id, user_id, display_name, avatar_url) VALUES (?, ?, ?, ?)",
+                profileId, userId, "Legacy Display", "https://images.example.com/legacy.png");
+
+        Flyway flyway = migrations().load();
+        assertEquals(1, flyway.migrate().migrationsExecuted);
+        flyway.validate();
+
+        assertEquals(0L, jdbc.queryForObject("SELECT profile_version FROM " + table("profiles") + " WHERE id = ?",
+                Long.class, profileId));
+        assertEquals("Legacy Display", jdbc.queryForObject("SELECT display_name FROM " + table("profiles")
+                + " WHERE id = ?", String.class, profileId));
+        assertEquals("https://images.example.com/legacy.png", jdbc.queryForObject("SELECT avatar_url FROM "
+                + table("profiles") + " WHERE id = ?", String.class, profileId));
+        assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("UPDATE " + table("profiles")
+                + " SET profile_version = -1 WHERE id = ?", profileId));
+        assertEquals(0L, jdbc.queryForObject("SELECT profile_version FROM " + table("profiles") + " WHERE id = ?",
+                Long.class, profileId));
         assertEquals(0, flyway.migrate().migrationsExecuted);
     }
 

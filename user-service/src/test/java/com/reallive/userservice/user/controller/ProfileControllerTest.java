@@ -6,7 +6,6 @@ import com.reallive.userservice.auth.entity.UserEntity;
 import com.reallive.userservice.auth.entity.UserStatus;
 import com.reallive.userservice.auth.repository.UserRepository;
 import com.reallive.userservice.auth.repository.RoleRepository;
-import com.reallive.userservice.client.channel.ChannelClientResolver;
 import com.reallive.userservice.common.adapter.redis.RedisAuthoritiesReader;
 import com.reallive.userservice.common.exception.AppException;
 import com.reallive.userservice.common.exception.ErrorCode;
@@ -15,6 +14,8 @@ import com.reallive.userservice.common.service.R2StorageService;
 import com.reallive.userservice.streamer.entity.StreamerEntity;
 import com.reallive.userservice.streamer.entity.StreamerStatus;
 import com.reallive.userservice.streamer.repository.StreamerRepository;
+import com.reallive.userservice.user.adapter.kafka.UserProfileEventPublisher;
+import com.reallive.userservice.user.adapter.kafka.message.UserProfileUpdatedMessage;
 import com.reallive.userservice.user.dto.request.UpdateProfileRequest;
 import com.reallive.userservice.user.dto.response.UserProfileResponse;
 import com.reallive.userservice.user.entity.ProfileEntity;
@@ -24,7 +25,6 @@ import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -73,6 +73,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -106,7 +107,7 @@ class ProfileControllerTest {
     private RedisAuthoritiesReader authAuthoritiesReader;
 
     @Test
-    void internalChannelEditNeedsNoCookieAndDoesNotCallChannelBack() throws Exception {
+    void internalChannelEditNeedsNoCookieAndReturnsSyncResponse() throws Exception {
         UserEntity user = userRepository.saveAndFlush(UserEntity.builder()
                 .username("channel_" + UUID.randomUUID()).email(UUID.randomUUID() + "@example.com")
                 .passwordHash("test").status(UserStatus.ACTIVE).build());
@@ -115,9 +116,21 @@ class ProfileControllerTest {
                         "/internal/api/users/" + user.getId() + "/channel-profile")
                         .param("displayName", "  From channel  "))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.displayName").value("From channel"));
-        assertEquals("From channel", profileRepository.findByUserId(user.getId()).orElseThrow().getDisplayName());
-        verifyNoInteractions(channelClientResolver);
+                .andExpect(jsonPath("$.status").value(200))
+                .andExpect(jsonPath("$.code").value(1000))
+                .andExpect(jsonPath("$.result.length()").value(4))
+                .andExpect(jsonPath("$.result.userId").value(user.getId().toString()))
+                .andExpect(jsonPath("$.result.displayName").value("From channel"))
+                .andExpect(jsonPath("$.result.avatarUrl").value(nullValue()))
+                .andExpect(jsonPath("$.result.profileVersion").value(1));
+        ProfileEntity updated = profileRepository.findByUserId(user.getId()).orElseThrow();
+        assertEquals("From channel", updated.getDisplayName());
+        assertEquals(1L, updated.getProfileVersion());
+        ArgumentCaptor<UserProfileUpdatedMessage> messageCaptor =
+                ArgumentCaptor.forClass(UserProfileUpdatedMessage.class);
+        verify(userProfileEventPublisher).publish(messageCaptor.capture());
+        assertEquals("From channel", messageCaptor.getValue().displayName());
+        assertEquals(1L, messageCaptor.getValue().profileVersion());
     }
 
     @Test
@@ -130,11 +143,20 @@ class ProfileControllerTest {
                         "/internal/api/users/" + user.getId() + "/channel-profile")
                         .file(avatar()).param("displayName", "After").param("dob", "2001-01-01"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.length()").value(4))
+                .andExpect(jsonPath("$.result.userId").value(user.getId().toString()))
                 .andExpect(jsonPath("$.result.displayName").value("After"))
-                .andExpect(jsonPath("$.result.avatarUrl").value(startsWith("https://images.example.com/avatars/")));
+                .andExpect(jsonPath("$.result.avatarUrl").value(startsWith("https://images.example.com/avatars/")))
+                .andExpect(jsonPath("$.result.profileVersion").value(1));
         ProfileEntity updated = profileRepository.findByUserId(user.getId()).orElseThrow();
         assertEquals(LocalDate.of(2000, 1, 1), updated.getDob());
-        verifyNoInteractions(channelClientResolver);
+        assertEquals(1L, updated.getProfileVersion());
+        ArgumentCaptor<UserProfileUpdatedMessage> messageCaptor =
+                ArgumentCaptor.forClass(UserProfileUpdatedMessage.class);
+        verify(userProfileEventPublisher).publish(messageCaptor.capture());
+        assertEquals("After", messageCaptor.getValue().displayName());
+        assertEquals(updated.getAvatarUrl(), messageCaptor.getValue().avatarUrl());
+        assertEquals(1L, messageCaptor.getValue().profileVersion());
     }
 
     @Test
@@ -146,8 +168,44 @@ class ProfileControllerTest {
                         .file(new MockMultipartFile("avatar", "bad.png", "image/png", new byte[]{1}))
                         .param("displayName", "After"))
                 .andExpect(status().isBadRequest());
-        assertEquals("Before", profileRepository.findByUserId(user.getId()).orElseThrow().getDisplayName());
-        verifyNoInteractions(storage, channelClientResolver);
+        ProfileEntity unchanged = profileRepository.findByUserId(user.getId()).orElseThrow();
+        assertEquals("Before", unchanged.getDisplayName());
+        assertEquals(0L, unchanged.getProfileVersion());
+        verifyNoInteractions(storage, userProfileEventPublisher);
+    }
+
+    @Test
+    void internalChannelProfileGetPermitsAnonymousAccessAndReturnsSnapshotWithVersion() throws Exception {
+        UserEntity user = createUser("channel_snapshot_" + UUID.randomUUID());
+        profileRepository.saveAndFlush(ProfileEntity.builder()
+                .user(user)
+                .displayName("Channel Snapshot")
+                .avatarUrl("https://images.example.com/retained.png")
+                .dob(LocalDate.of(2000, 1, 1))
+                .profileVersion(5L)
+                .build());
+
+        mockMvc.perform(get("/internal/api/users/{userId}/channel-profile", user.getId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value(200))
+                .andExpect(jsonPath("$.code").value(1000))
+                .andExpect(jsonPath("$.message").value("Channel profile retrieved successfully"))
+                .andExpect(jsonPath("$.result.length()").value(4))
+                .andExpect(jsonPath("$.result.userId").value(user.getId().toString()))
+                .andExpect(jsonPath("$.result.displayName").value("Channel Snapshot"))
+                .andExpect(jsonPath("$.result.avatarUrl").value("https://images.example.com/retained.png"))
+                .andExpect(jsonPath("$.result.profileVersion").value(5))
+                .andExpect(jsonPath("$.result.email").doesNotExist())
+                .andExpect(jsonPath("$.result.dob").doesNotExist());
+        verifyNoInteractions(userProfileEventPublisher);
+    }
+
+    @Test
+    void internalChannelProfileGetReturnsNotFoundWhenProfileIsMissing() throws Exception {
+        mockMvc.perform(get("/internal/api/users/{userId}/channel-profile", UUID.randomUUID()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(ErrorCode.PROFILE_NOT_FOUND.getCode()));
+        verifyNoInteractions(userProfileEventPublisher);
     }
 
     @BeforeEach
@@ -175,7 +233,7 @@ class ProfileControllerTest {
     private StreamerRepository streamerRepository;
 
     @MockitoBean
-    private ChannelClientResolver channelClientResolver;
+    private UserProfileEventPublisher userProfileEventPublisher;
 
     @MockitoBean
     private CustomJwtDecoder jwtDecoder;
@@ -378,24 +436,37 @@ class ProfileControllerTest {
     }
 
     @Test
-    void updateStreamerNameSynchronizesOnlyTheTrimmedName() throws Exception {
+    void updateStreamerNamePublishesTrimmedNameAndExistingAvatar() throws Exception {
         UserEntity user = createProfile();
         StreamerEntity streamer = createStreamer(user);
         authenticate(user.getId().toString());
 
         mockMvc.perform(multipart(HttpMethod.PATCH, "/api/users/me")
                         .param("displayName", "  New streamer  ").cookie(accessCookie()))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.length()").value(8));
 
         ProfileEntity saved = profileRepository.findByUserId(user.getId()).orElseThrow();
         assertEquals("New streamer", saved.getDisplayName());
         assertEquals("https://images.example.com/old.png", saved.getAvatarUrl());
-        verify(channelClientResolver).updateChannelProfile(streamer.getId(), "New streamer", null);
+        assertEquals(1L, saved.getProfileVersion());
+        ArgumentCaptor<UserProfileUpdatedMessage> messageCaptor =
+                ArgumentCaptor.forClass(UserProfileUpdatedMessage.class);
+        verify(userProfileEventPublisher).publish(messageCaptor.capture());
+        UserProfileUpdatedMessage message = messageCaptor.getValue();
+        assertEquals(1, message.schemaVersion());
+        assertNotNull(message.eventId());
+        assertEquals(user.getId(), message.userId());
+        assertEquals(streamer.getId(), message.streamerId());
+        assertEquals("New streamer", message.displayName());
+        assertEquals("https://images.example.com/old.png", message.avatarUrl());
+        assertEquals(1L, message.profileVersion());
+        assertNotNull(message.occurredAt());
         verifyNoInteractions(storage);
     }
 
     @Test
-    void updateStreamerNameAndAvatarSynchronizesBothAndCommitsProfile() throws Exception {
+    void updateStreamerNameAndAvatarPublishesBothAfterCommit() throws Exception {
         UserEntity user = createProfile();
         StreamerEntity streamer = createStreamer(user);
         authenticate(user.getId().toString());
@@ -403,18 +474,26 @@ class ProfileControllerTest {
 
         mockMvc.perform(multipart(HttpMethod.PATCH, "/api/users/me").file(avatar())
                         .param("displayName", "  New streamer  ").cookie(accessCookie()))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.length()").value(8));
 
         ProfileEntity saved = profileRepository.findByUserId(user.getId()).orElseThrow();
         assertEquals("New streamer", saved.getDisplayName());
+        assertEquals(1L, saved.getProfileVersion());
         assertTrue(saved.getAvatarUrl().startsWith("https://images.example.com/avatars/" + user.getId() + "/"));
-        verify(channelClientResolver).updateChannelProfile(streamer.getId(), "New streamer", saved.getAvatarUrl());
+        ArgumentCaptor<UserProfileUpdatedMessage> messageCaptor =
+                ArgumentCaptor.forClass(UserProfileUpdatedMessage.class);
+        verify(userProfileEventPublisher).publish(messageCaptor.capture());
+        assertEquals(streamer.getId(), messageCaptor.getValue().streamerId());
+        assertEquals("New streamer", messageCaptor.getValue().displayName());
+        assertEquals(saved.getAvatarUrl(), messageCaptor.getValue().avatarUrl());
+        assertEquals(1L, messageCaptor.getValue().profileVersion());
         verify(storage, never()).deleteManagedAvatar("https://images.example.com/old.png", user.getId());
         verify(storage, never()).deleteQuietly(anyString());
     }
 
     @Test
-    void updateStreamerDobDoesNotCallChannelService() throws Exception {
+    void updateStreamerDobDoesNotIncrementVersionOrPublishKafkaEvent() throws Exception {
         UserEntity user = createProfile();
         createStreamer(user);
         authenticate(user.getId().toString());
@@ -427,33 +506,8 @@ class ProfileControllerTest {
         assertEquals(LocalDate.of(2001, 2, 3), saved.getDob());
         assertEquals("Viewer", saved.getDisplayName());
         assertEquals("https://images.example.com/old.png", saved.getAvatarUrl());
-        verifyNoInteractions(channelClientResolver, storage);
-    }
-
-    @ParameterizedTest
-    @EnumSource(value = ErrorCode.class,
-            names = {"CHANNEL_SERVICE_UNAVAILABLE", "CHANNEL_NOT_FOUND", "CHANNEL_REQUEST_INVALID"})
-    void channelSyncFailureRollsBackProfileAndDeletesOnlyTheNewUpload(ErrorCode errorCode) throws Exception {
-        UserEntity user = createProfile();
-        StreamerEntity streamer = createStreamer(user);
-        authenticate(user.getId().toString());
-        when(storage.getPublicUrl(anyString())).thenAnswer(invocation -> "https://images.example.com/" + invocation.getArgument(0));
-        doThrow(new AppException(errorCode)).when(channelClientResolver)
-                .updateChannelProfile(eq(streamer.getId()), eq("New streamer"), anyString());
-
-        mockMvc.perform(multipart(HttpMethod.PATCH, "/api/users/me").file(avatar())
-                        .param("displayName", "  New streamer  ").param("dob", "2001-02-03").cookie(accessCookie()))
-                .andExpect(status().is(errorCode.getHttpStatus().value()))
-                .andExpect(jsonPath("$.code").value(errorCode.getCode()));
-
-        ProfileEntity unchanged = profileRepository.findByUserId(user.getId()).orElseThrow();
-        assertEquals("Viewer", unchanged.getDisplayName());
-        assertEquals(LocalDate.of(2000, 1, 1), unchanged.getDob());
-        assertEquals("https://images.example.com/old.png", unchanged.getAvatarUrl());
-        ArgumentCaptor<String> objectKey = ArgumentCaptor.forClass(String.class);
-        verify(storage).upload(objectKey.capture(), any(byte[].class), eq("image/png"));
-        verify(storage).deleteQuietly(objectKey.getValue());
-        verify(storage, never()).deleteManagedAvatar(any(), any());
+        assertEquals(0L, saved.getProfileVersion());
+        verifyNoInteractions(userProfileEventPublisher, storage);
     }
 
     @Test
@@ -648,9 +702,12 @@ class ProfileControllerTest {
             transaction.setRollbackOnly();
         });
 
-        assertEquals("https://images.example.com/old.png", profileRepository.findByUserId(user.getId()).orElseThrow().getAvatarUrl());
+        ProfileEntity unchanged = profileRepository.findByUserId(user.getId()).orElseThrow();
+        assertEquals("https://images.example.com/old.png", unchanged.getAvatarUrl());
+        assertEquals(0L, unchanged.getProfileVersion());
         verify(storage).deleteQuietly(anyString());
         verify(storage, never()).deleteManagedAvatar(any(), any());
+        verifyNoInteractions(userProfileEventPublisher);
     }
 
     @Test
@@ -889,8 +946,10 @@ class ProfileControllerTest {
         assertEquals("Viewer", unchanged.getDisplayName());
         assertEquals(LocalDate.of(2000, 1, 1), unchanged.getDob());
         assertEquals("https://images.example.com/old.png", unchanged.getAvatarUrl());
+        assertEquals(0L, unchanged.getProfileVersion());
         verify(storage).deleteQuietly(anyString());
         verify(storage, never()).deleteManagedAvatar(any(), any());
+        verifyNoInteractions(userProfileEventPublisher);
     }
 
     @Test
