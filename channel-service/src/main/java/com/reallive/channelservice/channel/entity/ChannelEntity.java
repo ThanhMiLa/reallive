@@ -38,6 +38,7 @@ import org.hibernate.annotations.SQLRestriction;
             @UniqueConstraint(name = "uk_channels_slug", columnNames = "slug")
         },
         indexes = {
+            @Index(name = "idx_channels_user_id", columnList = "user_id"),
             @Index(name = "idx_channels_name", columnList = "name"),
             @Index(name = "idx_channels_status", columnList = "status"),
             @Index(name = "idx_channels_deleted_at", columnList = "deleted_at")
@@ -72,6 +73,9 @@ public class ChannelEntity extends BaseEntity {
 
     @Column(name = "follower_count", nullable = false)
     long followerCount;
+
+    @Column(name = "synced_profile_version", nullable = false)
+    long syncedProfileVersion;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 30)

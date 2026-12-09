@@ -1,14 +1,15 @@
 package com.reallive.channelservice.channel.service;
 
+import com.reallive.channelservice.channel.dto.ProfileSyncOutcome;
+import com.reallive.channelservice.channel.dto.UserProfileSyncCommand;
 import com.reallive.channelservice.channel.dto.request.FollowingChannelListRequest;
 import com.reallive.channelservice.channel.dto.request.UnfollowedChannelListRequest;
-import com.reallive.channelservice.channel.dto.request.UpdateChannelProfileRequest;
 import com.reallive.channelservice.channel.dto.request.UpdateChannelRequest;
-import com.reallive.channelservice.channel.dto.response.ChannelResponse;
 import com.reallive.channelservice.channel.dto.response.ChannelListResponse;
+import com.reallive.channelservice.channel.dto.response.ChannelResponse;
 import com.reallive.channelservice.channel.dto.response.OwnChannelResponse;
-import com.reallive.channelservice.common.dto.PageResponse;
 import com.reallive.channelservice.channel.dto.response.StreamingChannelContextResponse;
+import com.reallive.channelservice.common.dto.PageResponse;
 import com.reallive.channelservice.common.exception.AppException;
 
 import java.util.UUID;
@@ -66,36 +67,46 @@ public interface ChannelService {
      * Returns the owner's existing channel or idempotently creates an active channel from their user profile.
      *
      * <p>Existing non-deleted channels are returned unchanged without calling User Service. Otherwise,
-     * User Service must resolve an active streamer and supply the owner's profile before the short local
-     * creation transaction starts. Concurrent requests return the same channel through database uniqueness
-     * constraints. A soft-deleted channel cannot be recreated. No remote call holds a database transaction
-     * or row lock. An ambient caller transaction is suspended, and channel creation commits independently.</p>
+     * User Service must resolve an active streamer and supply the owner's channel profile and monotonic
+     * {@code profileVersion} via {@code GET /internal/api/users/{userId}/channel-profile} before the
+     * short local creation transaction starts. The returned {@code profileVersion} seeds the channel's
+     * {@code synced_profile_version} so later asynchronous Kafka profile updates only apply newer
+     * versions. Concurrent requests return the same channel through database uniqueness constraints. A
+     * soft-deleted channel cannot be recreated. No remote call holds a database transaction or row
+     * lock. An ambient caller transaction is suspended, and channel creation commits independently.</p>
      *
      * @param userId the authenticated owner's user UUID
      * @return the existing or newly created channel with its assigned categories and follower count
-     * @throws AppException if the identity is missing, the streamer is missing or inactive, the channel is
-     *                      soft-deleted, User Service is unavailable, or the inserted channel cannot be read
+     * @throws AppException if the identity is missing, the streamer or user is missing or inactive,
+     *                      the channel is soft-deleted, User Service is unavailable, or the inserted
+     *                      channel cannot be read
      */
     OwnChannelResponse createOwnChannel(UUID userId);
 
     /**
-     * Synchronizes the supplied name and avatar URL of the streamer's non-deleted channel.
+     * Applies an asynchronous user profile synchronization command to the user's non-deleted channel.
      *
-     * <p>Null request fields preserve their current values, and a request with both fields null
-     * leaves the channel unchanged. Supplied fields must not be empty or blank; names are stripped
-     * of leading and trailing whitespace. Only the supplied fields and persistence audit timestamp
-     * are changed. Channel status does not
-     * restrict this internal synchronization. Updates are serialized by a row lock and join the
-     * current local transaction when present. No file is uploaded or deleted, and User Service
-     * is not called.</p>
+     * <p>Updates are serialized under a pessimistic row lock and execute regardless of channel status.
+     * Events without a {@code streamerId} or without a matching non-deleted channel return
+     * {@link ProfileSyncOutcome#IGNORED_NO_CHANNEL}. Events whose {@code profileVersion} is less than or
+     * equal to the channel's stored {@code synced_profile_version} are idempotently ignored with
+     * {@link ProfileSyncOutcome#IGNORED_STALE_VERSION} without modifying the channel. Newer versions
+     * copy non-blank {@code displayName} (trimmed) and non-blank {@code avatarUrl}, advance
+     * {@code synced_profile_version}, and return {@link ProfileSyncOutcome#APPLIED}; null or blank
+     * profile fields preserve existing channel values. This operation reconciles profile edits when
+     * {@link #updateChannel(UUID, UpdateChannelRequest)} commits in User Service before a local channel
+     * failure or out-of-order delivery.</p>
      *
-     * @param streamerId the streamer ID owning the channel, not the user ID
-     * @param request the validated optional name (at most 150 characters) and HTTP/HTTPS avatar URL
-     *                (at most 500 characters)
-     * @return {@code true} when the request is applied, including a request with both fields null
-     * @throws AppException if the channel is missing or soft-deleted
+     * @param command the validated user profile update command containing identity, optional profile
+     *                fields, and positive monotonic {@code profileVersion}
+     * @return {@link ProfileSyncOutcome#APPLIED} when the channel was updated,
+     *         {@link ProfileSyncOutcome#IGNORED_NO_CHANNEL} when {@code streamerId} is null or no
+     *         non-deleted channel exists, or {@link ProfileSyncOutcome#IGNORED_STALE_VERSION} when
+     *         the version is already synced or older
+     * @throws AppException if {@code command} is null, {@code userId} is null, or
+     *                      {@code profileVersion} is less than {@code 1}
      */
-    boolean updateChannelProfile(UUID streamerId, UpdateChannelProfileRequest request);
+    ProfileSyncOutcome applyUserProfileUpdate(UserProfileSyncCommand command);
 
     /**
      * Updates the supplied profile fields and categories of the active channel owned by the user.
@@ -109,15 +120,20 @@ public interface ChannelService {
      * by a row lock and profile/category changes commit atomically. Cleanup of the previous managed
      * banner after commit, or the new upload after rollback, is best effort.</p>
      *
-     * <p>Supplied display names and avatar files are first applied in User Service without a
-     * callback, then copied into the channel. User Service commits separately before the local
-     * channel transaction; a later channel failure can require reconciliation. No channel row
-     * lock is held during the profile call. Omitted profile fields remain unchanged.</p>
+     * <p>Supplied display names and avatar files are first applied in User Service without a synchronous
+     * callback, returning the canonical profile snapshot and monotonic {@code profileVersion} while
+     * emitting a post-commit Kafka profile-updated event. No channel row lock is held during the profile
+     * call. Inside the local transaction, the returned canonical profile fields and
+     * {@code synced_profile_version} are updated only if the returned {@code profileVersion} is strictly
+     * greater than the channel's stored {@code synced_profile_version}, preventing stale overwrites if
+     * a newer Kafka event already committed. If the local channel commit fails after User Service
+     * commits, Kafka reconciliation via {@link #applyUserProfileUpdate(UserProfileSyncCommand)} converges
+     * the channel copy.</p>
      *
      * @param userId the user ID extracted from the authenticated principal
      * @param request the validated optional display name, avatar, description, banner and categories
      * @return the updated channel profile and distinct assigned category IDs
-     * @throws AppException if the streamer or channel is missing or inactive, User Service is
+     * @throws AppException if the streamer, user or channel is missing or inactive, User Service is
      *                      unavailable, a requested category is missing or inactive, or banner validation,
      *                      storage configuration or upload fails
      */

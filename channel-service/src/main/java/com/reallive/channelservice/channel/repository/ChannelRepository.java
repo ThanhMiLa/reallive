@@ -35,6 +35,14 @@ public interface ChannelRepository extends JpaRepository<ChannelEntity, UUID>, J
             """)
     Optional<ChannelEntity> findByStreamerIdForUpdate(@Param("streamerId") UUID streamerId);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT channel
+            FROM ChannelEntity channel
+            WHERE channel.userId = :userId
+            """)
+    Optional<ChannelEntity> findByUserIdForUpdate(@Param("userId") UUID userId);
+
     Optional<ChannelEntity> findBySlug(String slug);
 
     boolean existsByStreamerId(UUID streamerId);
@@ -53,13 +61,14 @@ public interface ChannelRepository extends JpaRepository<ChannelEntity, UUID>, J
 
     @Modifying
     @Query(value = """
-            INSERT INTO {h-schema}channels (streamer_id, user_id, name, slug, avatar_url, status)
-            VALUES (:streamerId, :userId, :name, :slug, :avatarUrl, :status)
+            INSERT INTO {h-schema}channels (streamer_id, user_id, name, slug, avatar_url, status, synced_profile_version)
+            VALUES (:streamerId, :userId, :name, :slug, :avatarUrl, :status, :syncedProfileVersion)
             ON CONFLICT DO NOTHING
             """, nativeQuery = true)
     int insertIfAbsent(@Param("streamerId") UUID streamerId, @Param("userId") UUID userId,
                        @Param("name") String name, @Param("slug") String slug,
-                       @Param("avatarUrl") String avatarUrl, @Param("status") String status);
+                       @Param("avatarUrl") String avatarUrl, @Param("status") String status,
+                       @Param("syncedProfileVersion") long syncedProfileVersion);
 
     boolean existsBySlug(String slug);
 

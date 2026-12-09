@@ -18,6 +18,25 @@ spring:
     enabled: true
     locations: classpath:db/migration
 
+  kafka:
+    bootstrap-servers: localhost:9092
+    admin:
+      auto-create: false
+    consumer:
+      group-id: channel.profile-sync.v1
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      max-poll-records: 1
+    listener:
+      auto-startup: false
+      ack-mode: record
+      missing-topics-fatal: true
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+
 auth:
   cookie:
     access-token:
@@ -34,3 +53,9 @@ storage:
     endpoint: https://r2.example.invalid
     access-key-id: test-access-key
     secret-access-key: test-secret-key
+
+channel:
+  profile-sync-kafka:
+    consumer-enabled: false
+    topic: user.profile.updated.v1
+    dead-letter-topic: user.profile.updated.v1.dlt

@@ -48,6 +48,44 @@ spring:
     enabled: true
     locations: classpath:db/migration
 
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    client-id: channel-service
+    admin:
+      fail-fast: true
+      operation-timeout: 10s
+      properties:
+        request.timeout.ms: 5000
+        default.api.timeout.ms: 10000
+        retries: 3
+    consumer:
+      group-id: ${CHANNEL_PROFILE_SYNC_CONSUMER_GROUP:channel.profile-sync.v1}
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      max-poll-records: 1
+      properties:
+        allow.auto.create.topics: false
+        request.timeout.ms: 10000
+        default.api.timeout.ms: 15000
+        retry.backoff.ms: 500
+        max.poll.interval.ms: 300000
+    listener:
+      ack-mode: record
+      missing-topics-fatal: true
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      retries: 3
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 15000
+        max.block.ms: 5000
+        retry.backoff.ms: 500
 
 auth:
   cookie:
@@ -65,3 +103,16 @@ storage:
     endpoint: ${R2_ENDPOINT}
     access-key-id: ${R2_ACCESS_KEY_ID}
     secret-access-key: ${R2_SECRET_ACCESS_KEY}
+
+channel:
+  profile-sync-kafka:
+    consumer-enabled: ${CHANNEL_PROFILE_SYNC_CONSUMER_ENABLED:true}
+    topic: ${USER_PROFILE_UPDATED_TOPIC:user.profile.updated.v1}
+    dead-letter-topic: ${USER_PROFILE_UPDATED_DLT_TOPIC:user.profile.updated.v1.dlt}
+    partitions: ${USER_PROFILE_UPDATED_TOPIC_PARTITIONS:3}
+    replicas: ${USER_PROFILE_UPDATED_TOPIC_REPLICAS:1}
+    retention-ms: ${USER_PROFILE_UPDATED_TOPIC_RETENTION_MS:604800000}
+    max-retries: ${CHANNEL_PROFILE_SYNC_MAX_RETRIES:3}
+    retry-backoff-ms: ${CHANNEL_PROFILE_SYNC_RETRY_BACKOFF_MS:1000}
+    retry-multiplier: ${CHANNEL_PROFILE_SYNC_RETRY_MULTIPLIER:2.0}
+    retry-max-interval-ms: ${CHANNEL_PROFILE_SYNC_RETRY_MAX_INTERVAL_MS:10000}

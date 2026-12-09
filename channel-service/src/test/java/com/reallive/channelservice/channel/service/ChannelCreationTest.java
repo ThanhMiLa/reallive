@@ -1,6 +1,7 @@
 package com.reallive.channelservice.channel.service;
 
-import com.reallive.channelservice.channel.client.user.UserChatProfileClient;
+import com.reallive.channelservice.channel.client.user.UserProfileApiClient;
+import com.reallive.channelservice.channel.client.user.UserProfileResponse;
 import com.reallive.channelservice.channel.dto.response.OwnChannelResponse;
 import com.reallive.channelservice.channel.entity.ChannelEntity;
 import com.reallive.channelservice.channel.entity.enums.ChannelStatus;
@@ -69,7 +70,7 @@ class ChannelCreationTest {
     @Autowired private PlatformTransactionManager transactionManager;
     @MockitoSpyBean private ChannelRepository channels;
     @MockitoBean private StreamerClient streamers;
-    @MockitoBean private UserChatProfileClient profiles;
+    @MockitoBean private UserProfileApiClient profiles;
     @MockitoBean private CustomJwtDecoder decoder;
     @MockitoBean private RedisAuthoritiesReader authorities;
     private UUID userId;
@@ -104,9 +105,9 @@ class ChannelCreationTest {
             return ResponseEntity.ok(ApiResponse.<ActiveStreamerResponse>builder()
                     .status(200).code(1000).result(new ActiveStreamerResponse(streamerId)).build());
         });
-        when(profiles.profile(userId)).thenAnswer(invocation -> {
+        when(profiles.get(userId)).thenAnswer(invocation -> {
             assertFalse(TransactionSynchronizationManager.isActualTransactionActive(), "Profile HTTP call must not hold a transaction");
-            return profile("Kênh của tôi", "https://example.com/avatar.png");
+            return profile("Kênh của tôi", "https://example.com/avatar.png", 3L);
         });
     }
 
@@ -125,6 +126,7 @@ class ChannelCreationTest {
         assertEquals(userId, original.getUserId());
         assertEquals("channel-" + streamerId, original.getSlug());
         assertEquals(ChannelStatus.ACTIVE, original.getStatus());
+        assertEquals(3L, original.getSyncedProfileVersion());
         assertNotNull(original.getCreatedAt());
         assertNotNull(original.getUpdatedAt());
         assertNull(original.getDescription());
@@ -141,10 +143,11 @@ class ChannelCreationTest {
     @NullAndEmptySource
     @ValueSource(strings = "   ")
     void missingOrBlankDisplayNameAndNullAvatarUseDefaults(String displayName) {
-        when(profiles.profile(userId)).thenReturn(profile(displayName, null));
+        when(profiles.get(userId)).thenReturn(profile(displayName, null, 2L));
         OwnChannelResponse result = channelService.createOwnChannel(userId);
         assertEquals("Streamer", result.getName());
         assertEquals("", result.getAvatarUrl());
+        assertEquals(2L, channels.findByStreamerId(streamerId).orElseThrow().getSyncedProfileVersion());
     }
 
     @ParameterizedTest
@@ -199,29 +202,32 @@ class ChannelCreationTest {
         verifyNoInteractions(profiles);
     }
 
-    @Test
-    void profileServiceFailureDoesNotCreateChannel() throws Exception {
-        when(profiles.profile(userId)).thenThrow(remoteFailure(503));
+    @ParameterizedTest
+    @CsvSource({"404,404,1022", "503,503,1008"})
+    void profileServiceFailureDoesNotCreateChannel(int upstreamStatus, int expectedStatus, int expectedCode)
+            throws Exception {
+        when(profiles.get(userId)).thenThrow(remoteFailure(upstreamStatus));
         mvc.perform(post(ENDPOINT).contextPath("/channel").cookie(cookie()))
-                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value(1008));
+                .andExpect(status().is(expectedStatus)).andExpect(jsonPath("$.code").value(expectedCode));
         assertTrue(channels.findByUserId(userId).isEmpty());
     }
 
     @Test
     void concurrentCreatesBothReturnSamePersistedChannel() throws Exception {
         CountDownLatch bothProfiles = new CountDownLatch(2);
-        when(profiles.profile(userId)).thenAnswer(invocation -> {
+        when(profiles.get(userId)).thenAnswer(invocation -> {
             assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
             bothProfiles.countDown();
             assertTrue(bothProfiles.await(10, TimeUnit.SECONDS));
-            return profile("Concurrent", null);
+            return profile("Concurrent", null, 4L);
         });
         try (var executor = Executors.newFixedThreadPool(2)) {
             var first = executor.submit(() -> channelService.createOwnChannel(userId));
             var second = executor.submit(() -> channelService.createOwnChannel(userId));
             assertEquals(first.get(20, TimeUnit.SECONDS).getId(), second.get(20, TimeUnit.SECONDS).getId());
         }
-        verify(channels, times(2)).insertIfAbsent(streamerId, userId, "Concurrent", "channel-" + streamerId, "", "ACTIVE");
+        verify(channels, times(2)).insertIfAbsent(streamerId, userId, "Concurrent", "channel-" + streamerId, "", "ACTIVE", 4L);
+        assertEquals(4L, channels.findByStreamerId(streamerId).orElseThrow().getSyncedProfileVersion());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM \"" + SCHEMA + "\".channels WHERE streamer_id = ?",
                 Integer.class, streamerId));
     }
@@ -242,7 +248,7 @@ class ChannelCreationTest {
             assertTrue(TransactionSynchronizationManager.isActualTransactionActive());
             repositoryAnswer.answer(invocation);
             throw new DataAccessResourceFailureException("private database details");
-        }).when(channels).insertIfAbsent(eq(streamerId), eq(userId), anyString(), anyString(), anyString(), eq("ACTIVE"));
+        }).when(channels).insertIfAbsent(eq(streamerId), eq(userId), anyString(), anyString(), anyString(), eq("ACTIVE"), anyLong());
         mvc.perform(post(ENDPOINT).contextPath("/channel").cookie(cookie()))
                 .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value(1003));
         assertTrue(channels.findByStreamerId(streamerId).isEmpty());
@@ -292,9 +298,9 @@ class ChannelCreationTest {
                 .name("Original").slug("channel-" + streamerId).avatarUrl("original.png").status(ChannelStatus.ACTIVE).build());
     }
 
-    private ApiResponse<UserChatProfileClient.ChatProfile> profile(String displayName, String avatarUrl) {
-        return ApiResponse.<UserChatProfileClient.ChatProfile>builder().status(200).code(1000)
-                .result(new UserChatProfileClient.ChatProfile(userId, displayName, avatarUrl, "username")).build();
+    private ApiResponse<UserProfileResponse> profile(String displayName, String avatarUrl, long profileVersion) {
+        return ApiResponse.<UserProfileResponse>builder().status(200).code(1000)
+                .result(new UserProfileResponse(userId, displayName, avatarUrl, profileVersion)).build();
     }
 
     private Cookie cookie() {

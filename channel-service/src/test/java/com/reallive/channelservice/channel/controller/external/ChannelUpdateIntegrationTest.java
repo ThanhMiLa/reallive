@@ -5,6 +5,8 @@ import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.MACSigner;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import com.reallive.channelservice.channel.dto.ProfileSyncOutcome;
+import com.reallive.channelservice.channel.dto.UserProfileSyncCommand;
 import com.reallive.channelservice.channel.dto.request.UpdateChannelRequest;
 import com.reallive.channelservice.channel.client.user.UserProfileClient;
 import com.reallive.channelservice.channel.client.user.UserProfileResponse;
@@ -146,7 +148,7 @@ class ChannelUpdateIntegrationTest {
     @Test
     void channelNameEditCopiesCanonicalProfileNameAndPreservesAvatar() throws Exception {
         when(profiles.update(eq(userId), eq("New name"), isNull()))
-                .thenReturn(new UserProfileResponse("New name", null));
+                .thenReturn(new UserProfileResponse(userId, "New name", null, 1L));
         mvc.perform(form(UpdateChannelRequest.builder().build()).param("displayName", "New name")
                         .cookie(cookie("CHANNEL_UPDATE")))
                 .andExpect(status().isOk())
@@ -154,18 +156,103 @@ class ChannelUpdateIntegrationTest {
         ChannelEntity updated = channels.findById(channel.getId()).orElseThrow();
         assertEquals("New name", updated.getName());
         assertEquals(channel.getAvatarUrl(), updated.getAvatarUrl());
+        assertEquals(1L, updated.getSyncedProfileVersion());
     }
 
     @Test
     void channelAvatarEditCopiesUploadedProfileUrl() throws Exception {
         when(profiles.update(eq(userId), isNull(), any()))
-                .thenReturn(new UserProfileResponse(null, "https://images.example.com/new.png"));
+                .thenReturn(new UserProfileResponse(userId, null, "https://images.example.com/new.png", 1L));
         mvc.perform(form(UpdateChannelRequest.builder().build())
                         .file(new MockMultipartFile("avatar", "avatar.png", "image/png", new byte[]{1}))
                         .cookie(cookie("CHANNEL_UPDATE")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.avatarUrl").value("https://images.example.com/new.png"));
-        assertEquals("https://images.example.com/new.png", channels.findById(channel.getId()).orElseThrow().getAvatarUrl());
+        ChannelEntity updated = channels.findById(channel.getId()).orElseThrow();
+        assertEquals("https://images.example.com/new.png", updated.getAvatarUrl());
+        assertEquals(1L, updated.getSyncedProfileVersion());
+    }
+
+    @Test
+    void channelAvatarEditHealsMissedCanonicalNameWhenProfileVersionAdvances() throws Exception {
+        when(profiles.update(eq(userId), isNull(), any()))
+                .thenReturn(new UserProfileResponse(userId, "Canonical Name", "https://images.example.com/new.png", 2L));
+        mvc.perform(form(UpdateChannelRequest.builder().build())
+                        .file(new MockMultipartFile("avatar", "avatar.png", "image/png", new byte[]{1}))
+                        .cookie(cookie("CHANNEL_UPDATE")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.name").value("Canonical Name"))
+                .andExpect(jsonPath("$.result.avatarUrl").value("https://images.example.com/new.png"));
+        ChannelEntity updated = channels.findById(channel.getId()).orElseThrow();
+        assertEquals("Canonical Name", updated.getName());
+        assertEquals("https://images.example.com/new.png", updated.getAvatarUrl());
+        assertEquals(2L, updated.getSyncedProfileVersion());
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {4L, 5L})
+    void staleOrEqualProfileVersionFromPatchDoesNotOverwriteNewerKafkaStateWhileUpdatingChannelFields(long returnedVersion)
+            throws Exception {
+        channel.setName("Kafka Name");
+        channel.setAvatarUrl("https://images.example.com/kafka.png");
+        channel.setSyncedProfileVersion(5L);
+        channels.saveAndFlush(channel);
+
+        when(profiles.update(eq(userId), eq("Older Name"), any()))
+                .thenReturn(new UserProfileResponse(
+                        userId, "Older Name", "https://images.example.com/older.png", returnedVersion));
+
+        mvc.perform(form(UpdateChannelRequest.builder().description("Updated description").build())
+                        .param("displayName", "Older Name")
+                        .file(new MockMultipartFile("avatar", "avatar.png", "image/png", new byte[]{1}))
+                        .cookie(cookie("CHANNEL_UPDATE")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.name").value("Kafka Name"))
+                .andExpect(jsonPath("$.result.avatarUrl").value("https://images.example.com/kafka.png"))
+                .andExpect(jsonPath("$.result.description").value("Updated description"));
+
+        ChannelEntity saved = channels.findById(channel.getId()).orElseThrow();
+        assertEquals("Kafka Name", saved.getName());
+        assertEquals("https://images.example.com/kafka.png", saved.getAvatarUrl());
+        assertEquals("Updated description", saved.getDescription());
+        assertEquals(5L, saved.getSyncedProfileVersion());
+    }
+
+    @Test
+    void kafkaReconciliationAppliesMissedUpdateWhenLocalChannelCommitFails() throws Exception {
+        when(profiles.update(eq(userId), eq("Reconciled Name"), isNull()))
+                .thenReturn(new UserProfileResponse(
+                        userId, "Reconciled Name", "https://images.example.com/reconciled.png", 2L));
+
+        jdbc.execute("ALTER TABLE channels ADD CONSTRAINT ck_channel_update_test "
+                + "CHECK (description IS NULL OR description <> 'reject-at-commit')");
+        try {
+            mvc.perform(form(UpdateChannelRequest.builder().description("reject-at-commit").build())
+                            .param("displayName", "Reconciled Name")
+                            .cookie(cookie("CHANNEL_UPDATE")))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.code").value(1003));
+        } finally {
+            jdbc.execute("ALTER TABLE channels DROP CONSTRAINT ck_channel_update_test");
+        }
+
+        ChannelEntity beforeSync = channels.findById(channel.getId()).orElseThrow();
+        assertEquals("Original channel", beforeSync.getName());
+        assertEquals(0L, beforeSync.getSyncedProfileVersion());
+
+        ProfileSyncOutcome outcome = service.applyUserProfileUpdate(
+                new UserProfileSyncCommand(
+                        userId,
+                        channel.getStreamerId(),
+                        "Reconciled Name",
+                        "https://images.example.com/reconciled.png",
+                        2L));
+
+        assertEquals(ProfileSyncOutcome.APPLIED, outcome);
+        ChannelEntity afterSync = channels.findById(channel.getId()).orElseThrow();
+        assertEquals("Reconciled Name", afterSync.getName());
+        assertEquals("https://images.example.com/reconciled.png", afterSync.getAvatarUrl());
+        assertEquals(2L, afterSync.getSyncedProfileVersion());
     }
 
     @Test
