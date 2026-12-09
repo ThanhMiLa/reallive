@@ -46,10 +46,6 @@ public class SecurityConfig {
             "/internal/api/channels/*/chat-access"
     };
 
-    private static final String[] INTERNAL_ENDPOINTS_PATCH = {
-            "/internal/api/channels/by-streamer/*/avatar"
-    };
-
     RedisAuthoritiesReader authoritiesReader;
 
     @Bean
@@ -57,8 +53,7 @@ public class SecurityConfig {
     SecurityFilterChain internalEndpointFilterChain(HttpSecurity http) throws Exception {
         http.securityMatchers(matchers -> matchers
                         .requestMatchers(HttpMethod.GET, INTERNAL_ENDPOINTS_GET)
-                        .requestMatchers(HttpMethod.POST, INTERNAL_ENDPOINTS_POST)
-                        .requestMatchers(HttpMethod.PATCH, INTERNAL_ENDPOINTS_PATCH))
+                        .requestMatchers(HttpMethod.POST, INTERNAL_ENDPOINTS_POST))
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth.anyRequest().permitAll());

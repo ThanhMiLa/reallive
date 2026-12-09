@@ -1,11 +1,15 @@
 package com.reallive.userservice.user.service.impl;
 
-import com.reallive.userservice.client.channel.ChannelClientResolver;
 import com.reallive.userservice.common.exception.AppException;
 import com.reallive.userservice.common.exception.ErrorCode;
 import com.reallive.userservice.common.service.R2StorageService;
+import com.reallive.userservice.streamer.entity.StreamerEntity;
 import com.reallive.userservice.streamer.repository.StreamerRepository;
+import com.reallive.userservice.user.adapter.kafka.UserProfileEventPublisher;
+import com.reallive.userservice.user.adapter.kafka.message.UserProfileUpdatedMessage;
 import com.reallive.userservice.user.dto.request.UpdateProfileRequest;
+import com.reallive.userservice.user.dto.response.ChannelProfileSyncResponse;
+import com.reallive.userservice.user.dto.response.ChatProfileSnapshot;
 import com.reallive.userservice.user.dto.response.UserProfileResponse;
 import com.reallive.userservice.user.entity.ProfileEntity;
 import com.reallive.userservice.user.mapper.ProfileMapper;
@@ -22,9 +26,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-import java.util.UUID;
+import java.time.Instant;
 import java.util.List;
-import com.reallive.userservice.user.dto.response.ChatProfileSnapshot;
+import java.util.UUID;
 
 @Slf4j
 @Service
@@ -35,7 +39,7 @@ public class ProfileServiceImpl implements ProfileService {
     R2StorageService r2StorageService;
     ProfileMapper profileMapper;
     StreamerRepository streamerRepository;
-    ChannelClientResolver channelClientResolver;
+    UserProfileEventPublisher userProfileEventPublisher;
 
     @Override
     @Transactional(readOnly = true)
@@ -58,17 +62,29 @@ public class ProfileServiceImpl implements ProfileService {
     @Override
     @Transactional
     public UserProfileResponse updateMyProfile(UUID userId, UpdateProfileRequest request) {
-        return updateProfile(userId, request, true);
+        ProfileEntity profile = applyProfileUpdate(userId, request);
+        return profileMapper.toResponse(profile);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ChannelProfileSyncResponse getChannelProfileSnapshot(UUID userId) {
+        ProfileEntity profile = profileRepository.findByUserId(userId)
+                .orElseThrow(() -> new AppException(ErrorCode.PROFILE_NOT_FOUND));
+
+        return toChannelProfileSyncResponse(userId, profile);
     }
 
     @Override
     @Transactional
-    public UserProfileResponse updateFromChannel(UUID userId, UpdateProfileRequest request) {
-        return updateProfile(userId, request, false);
+    public ChannelProfileSyncResponse updateFromChannel(UUID userId, UpdateProfileRequest request) {
+        ProfileEntity profile = applyProfileUpdate(userId, request);
+        return toChannelProfileSyncResponse(userId, profile);
     }
 
-    private UserProfileResponse updateProfile(UUID userId, UpdateProfileRequest request, boolean synchronizeChannel) {
-        if (request.getDisplayName() == null && request.getDob() == null && request.getAvatar() == null) {
+    private ProfileEntity applyProfileUpdate(UUID userId, UpdateProfileRequest request) {
+        if (request == null
+                || (request.getDisplayName() == null && request.getDob() == null && request.getAvatar() == null)) {
             throw new AppException(ErrorCode.PROFILE_UPDATE_EMPTY);
         }
         AvatarImage avatar = request.getAvatar() == null ? null : AvatarValidator.validate(request.getAvatar());
@@ -85,21 +101,49 @@ public class ProfileServiceImpl implements ProfileService {
             replaceAvatar(profile, userId, avatar);
         }
 
-        if (synchronizeChannel) {
-            synchronizeChannelProfile(userId, profile, request);
+        boolean profileSynced = request.getDisplayName() != null || avatar != null;
+        if (profileSynced) {
+            profile.setProfileVersion(profile.getProfileVersion() + 1);
         }
         profileRepository.save(profile);
-        return profileMapper.toResponse(profile);
+
+        if (profileSynced) {
+            publishProfileUpdatedAfterCommit(userId, profile);
+        }
+        return profile;
     }
 
-    private void synchronizeChannelProfile(UUID userId, ProfileEntity profile, UpdateProfileRequest request) {
-        if (request.getDisplayName() == null && request.getAvatar() == null) {
-            return;
+    private ChannelProfileSyncResponse toChannelProfileSyncResponse(UUID userId, ProfileEntity profile) {
+        return new ChannelProfileSyncResponse(
+                userId,
+                profile.getDisplayName(),
+                profile.getAvatarUrl(),
+                profile.getProfileVersion());
+    }
+
+    private void publishProfileUpdatedAfterCommit(UUID userId, ProfileEntity profile) {
+        UUID streamerId = streamerRepository.findByUserId(userId)
+                .map(StreamerEntity::getId)
+                .orElse(null);
+        UserProfileUpdatedMessage message = new UserProfileUpdatedMessage(
+                1,
+                UUID.randomUUID(),
+                userId,
+                streamerId,
+                profile.getDisplayName(),
+                profile.getAvatarUrl(),
+                profile.getProfileVersion(),
+                Instant.now());
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    userProfileEventPublisher.publish(message);
+                }
+            });
+        } else {
+            userProfileEventPublisher.publish(message);
         }
-        String name = request.getDisplayName() == null ? null : profile.getDisplayName();
-        String avatarUrl = request.getAvatar() == null ? null : profile.getAvatarUrl();
-        streamerRepository.findByUserId(userId)
-                .ifPresent(streamer -> channelClientResolver.updateChannelProfile(streamer.getId(), name, avatarUrl));
     }
 
     private void replaceAvatar(ProfileEntity profile, UUID userId, AvatarImage avatar) {

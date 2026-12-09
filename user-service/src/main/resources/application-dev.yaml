@@ -17,14 +17,14 @@ spring:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
       acks: all
-      retries: 3
+      retries: 10
       properties:
         enable.idempotence: true
         max.in.flight.requests.per.connection: 5
         request.timeout.ms: 5000
         delivery.timeout.ms: 15000
         max.block.ms: 5000
-        retry.backoff.ms: 500
+        retry.backoff.ms: 1000
 
   application:
     name: user-service
@@ -63,6 +63,9 @@ email-verification:
   otp:
     ttl-seconds: ${OTP_COOLDOWN_SECONDS:60}
     hmac-key: ${OTP_HMAC_KEY:}
+
+profile-sync:
+  topic: ${USER_PROFILE_UPDATED_TOPIC:user.profile.updated.v1}
 
 storage:
   r2:

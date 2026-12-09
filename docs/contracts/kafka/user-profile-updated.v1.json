@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "eventId": "f1c3b7a2-4d8e-4c19-9a0b-7e6d5c4b3a21",
+  "userId": "7e94d13e-ddd9-4ec6-bbba-abbb30d55c0a",
+  "streamerId": "58c7d687-7219-4adc-8821-e3e82e796b02",
+  "displayName": "Streamer Display Name",
+  "avatarUrl": "https://images.example.com/avatars/7e94d13e-ddd9-4ec6-bbba-abbb30d55c0a/avatar.png",
+  "profileVersion": 2,
+  "occurredAt": "2026-12-09T15:30:00Z"
+}

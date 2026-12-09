@@ -1,8 +1,9 @@
 package com.reallive.channelservice.channel.service.impl;
 
+import com.reallive.channelservice.channel.dto.ProfileSyncOutcome;
+import com.reallive.channelservice.channel.dto.UserProfileSyncCommand;
 import com.reallive.channelservice.channel.dto.request.FollowingChannelListRequest;
 import com.reallive.channelservice.channel.dto.request.UnfollowedChannelListRequest;
-import com.reallive.channelservice.channel.dto.request.UpdateChannelProfileRequest;
 import com.reallive.channelservice.channel.dto.request.UpdateChannelRequest;
 import com.reallive.channelservice.channel.dto.response.ChannelResponse;
 import com.reallive.channelservice.channel.dto.response.StreamingChannelContextResponse;
@@ -15,7 +16,6 @@ import com.reallive.channelservice.channel.entity.ChannelEntity;
 import com.reallive.channelservice.channel.entity.enums.CategoryStatus;
 import com.reallive.channelservice.channel.entity.enums.ChannelStatus;
 import com.reallive.channelservice.channel.mapper.ChannelMapper;
-import com.reallive.channelservice.channel.client.user.UserChatProfileApiClient;
 import com.reallive.channelservice.channel.client.user.UserProfileClient;
 import com.reallive.channelservice.channel.client.user.UserProfileResponse;
 import com.reallive.channelservice.channel.repository.CategoryRepository;
@@ -69,7 +69,6 @@ public class ChannelServiceImpl implements ChannelService {
     UserCategoryPreferenceResolver userCategoryPreferenceResolver;
     R2StorageService r2StorageService;
     UserProfileClient userProfileClient;
-    UserChatProfileApiClient userChatProfileApiClient;
     PlatformTransactionManager transactionManager;
 
     @Override
@@ -144,13 +143,13 @@ public class ChannelServiceImpl implements ChannelService {
         if (channelRepository.existsByStreamerIdIncludingDeleted(streamerId)) {
             throw new AppException(ErrorCode.CHANNEL_NOT_ACTIVE);
         }
-        var profile = userChatProfileApiClient.profile(userId);
+        UserProfileResponse profile = userProfileClient.get(userId);
         String name = profile.displayName() == null || profile.displayName().isBlank()
                 ? "Streamer" : profile.displayName();
         String avatarUrl = profile.avatarUrl() == null ? "" : profile.avatarUrl();
         return new TransactionTemplate(transactionManager).execute(status -> {
             channelRepository.insertIfAbsent(streamerId, userId, name, "channel-" + streamerId,
-                    avatarUrl, ChannelStatus.ACTIVE.name());
+                    avatarUrl, ChannelStatus.ACTIVE.name(), profile.profileVersion());
             ChannelEntity channel = channelRepository.findByStreamerId(streamerId)
                     .orElseThrow(() -> new AppException(ErrorCode.CHANNEL_DATA_UNAVAILABLE));
             return toOwnChannelResponse(channel);
@@ -205,12 +204,7 @@ public class ChannelServiceImpl implements ChannelService {
             updateCategories(channel, categories, requestedCategoryIds);
         }
         if (profile != null) {
-            if (request.getDisplayName() != null) {
-                channel.setName(profile.displayName());
-            }
-            if (request.getAvatar() != null) {
-                channel.setAvatarUrl(profile.avatarUrl());
-            }
+            applyProfileSnapshot(channel, profile.displayName(), profile.avatarUrl(), profile.profileVersion());
         }
         channelRepository.save(channel);
 
@@ -223,16 +217,38 @@ public class ChannelServiceImpl implements ChannelService {
 
     @Override
     @Transactional
-    public boolean updateChannelProfile(UUID streamerId, UpdateChannelProfileRequest request) {
-        ChannelEntity channel = channelRepository.findByStreamerIdForUpdate(streamerId)
-                .orElseThrow(() -> new AppException(ErrorCode.CHANNEL_NOT_FOUND));
-        if (request.getName() != null) {
-            channel.setName(request.getName().strip());
+    public ProfileSyncOutcome applyUserProfileUpdate(UserProfileSyncCommand command) {
+        if (command == null || command.userId() == null || command.profileVersion() < 1) {
+            throw new AppException(ErrorCode.CHANNEL_REQUEST_INVALID);
         }
-        if (request.getAvatarUrl() != null) {
-            channel.setAvatarUrl(request.getAvatarUrl());
+        if (command.streamerId() == null) {
+            return ProfileSyncOutcome.IGNORED_NO_CHANNEL;
+        }
+        ChannelEntity channel = channelRepository.findByStreamerIdForUpdate(command.streamerId())
+                .or(() -> channelRepository.findByUserIdForUpdate(command.userId()))
+                .orElse(null);
+        if (channel == null) {
+            return ProfileSyncOutcome.IGNORED_NO_CHANNEL;
+        }
+        if (!applyProfileSnapshot(channel, command.displayName(), command.avatarUrl(), command.profileVersion())) {
+            return ProfileSyncOutcome.IGNORED_STALE_VERSION;
         }
         channelRepository.save(channel);
+        return ProfileSyncOutcome.APPLIED;
+    }
+
+    private boolean applyProfileSnapshot(
+            ChannelEntity channel, String displayName, String avatarUrl, long profileVersion) {
+        if (profileVersion <= channel.getSyncedProfileVersion()) {
+            return false;
+        }
+        if (displayName != null && !displayName.isBlank()) {
+            channel.setName(displayName.strip());
+        }
+        if (avatarUrl != null && !avatarUrl.isBlank()) {
+            channel.setAvatarUrl(avatarUrl);
+        }
+        channel.setSyncedProfileVersion(profileVersion);
         return true;
     }
 

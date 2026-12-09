@@ -89,7 +89,7 @@ class ChannelPersistenceTest {
     @Test
     void migrationCreatesAllTablesAndDoesNotReapply() {
         flyway.validate();
-        assertEquals("8", flyway.info().current().getVersion().toString());
+        assertEquals("9", flyway.info().current().getVersion().toString());
         assertEquals(0, flyway.migrate().migrationsExecuted);
         for (String name : List.of("channels", "categories", "channel_categories", "channel_followers", "channel_user_bans")) {
             assertNotNull(jdbc.queryForObject("SELECT COUNT(*) FROM " + table(name), Integer.class));
@@ -123,7 +123,7 @@ class ChannelPersistenceTest {
                         UUID.randomUUID(), channelId, unbanned, action, owner);
             }
             Flyway upgraded = Flyway.configure().dataSource(jdbc.getDataSource()).schemas(schema).defaultSchema(schema).load();
-            assertEquals(3, upgraded.migrate().migrationsExecuted);
+            assertEquals(4, upgraded.migrate().migrationsExecuted);
             assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM " + banTable, Integer.class));
             assertEquals("FULL_BAN", jdbc.queryForObject("SELECT ban_type FROM " + banTable + " WHERE user_id = ?", String.class, target));
         } finally {
@@ -146,7 +146,7 @@ class ChannelPersistenceTest {
 
             Flyway upgraded = Flyway.configure().dataSource(jdbc.getDataSource())
                     .schemas(schema).defaultSchema(schema).load();
-            assertEquals(7, upgraded.migrate().migrationsExecuted);
+            assertEquals(8, upgraded.migrate().migrationsExecuted);
             upgraded.validate();
             assertEquals(0L, jdbc.queryForObject("SELECT follower_count FROM " + channelsTable
                     + " WHERE id = ?", Long.class, channelId));
@@ -212,12 +212,13 @@ class ChannelPersistenceTest {
                 Map<String, Object> expected = jdbc.queryForMap("SELECT * FROM " + channelsTable
                         + " WHERE id = ?", channelId);
                 expected.put("follower_count", (long) count);
+                expected.put("SYNCED_PROFILE_VERSION", 0L);
                 expectedRows.put(channelId, expected);
             }
 
             Flyway upgraded = Flyway.configure().dataSource(jdbc.getDataSource())
                     .schemas(schema).defaultSchema(schema).load();
-            assertEquals(5, upgraded.migrate().migrationsExecuted);
+            assertEquals(6, upgraded.migrate().migrationsExecuted);
             upgraded.validate();
             expectedRows.forEach((channelId, expected) -> assertEquals(expected,
                     jdbc.queryForMap("SELECT * FROM " + channelsTable + " WHERE id = ?", channelId)));
@@ -248,7 +249,7 @@ class ChannelPersistenceTest {
                     + " SET status = 'SUSPENDED' WHERE id = ?", channelId));
 
             Flyway upgraded = Flyway.configure().dataSource(jdbc.getDataSource())
-                    .schemas(schema).defaultSchema(schema).load();
+                    .schemas(schema).defaultSchema(schema).target("8").load();
             assertEquals(1, upgraded.migrate().migrationsExecuted);
             upgraded.validate();
             expectedRows.forEach((id, expected) -> assertEquals(expected,
@@ -256,6 +257,45 @@ class ChannelPersistenceTest {
             jdbc.update("UPDATE " + channelsTable + " SET status = 'SUSPENDED' WHERE id = ?", channelId);
             assertEquals("SUSPENDED", jdbc.queryForObject("SELECT status FROM " + channelsTable
                     + " WHERE id = ?", String.class, channelId));
+            assertEquals(0, upgraded.migrate().migrationsExecuted);
+        } finally {
+            jdbc.execute("DROP SCHEMA IF EXISTS \"" + schema + "\" CASCADE");
+        }
+    }
+
+    @Test
+    void syncedProfileVersionMigrationDefaultsExistingRowsAndRejectsNegativeValues() {
+        String schema = "channel_profile_version_upgrade_" + UUID.randomUUID().toString().replace("-", "");
+        Flyway initial = Flyway.configure().dataSource(jdbc.getDataSource())
+                .schemas(schema).defaultSchema(schema).target("8").load();
+        try {
+            initial.migrate();
+            String channelsTable = "\"" + schema + "\".channels";
+            UUID channelId = UUID.randomUUID();
+            UUID userId = UUID.randomUUID();
+            jdbc.update("INSERT INTO " + channelsTable
+                            + " (id, streamer_id, user_id, name, slug, status) VALUES (?, ?, ?, ?, ?, ?)",
+                    channelId, UUID.randomUUID(), userId, "Existing channel", "existing-channel", "ACTIVE");
+            Map<String, Object> before = jdbc.queryForMap("SELECT * FROM " + channelsTable + " WHERE id = ?", channelId);
+
+            Flyway upgraded = Flyway.configure().dataSource(jdbc.getDataSource())
+                    .schemas(schema).defaultSchema(schema).target("9").load();
+            assertEquals(1, upgraded.migrate().migrationsExecuted);
+            upgraded.validate();
+            assertEquals(0L, jdbc.queryForObject("SELECT synced_profile_version FROM " + channelsTable
+                    + " WHERE id = ?", Long.class, channelId));
+            Map<String, Object> after = jdbc.queryForMap("SELECT * FROM " + channelsTable + " WHERE id = ?", channelId);
+            for (String column : before.keySet()) {
+                assertEquals(before.get(column), after.get(column));
+            }
+
+            assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("UPDATE " + channelsTable
+                    + " SET synced_profile_version = -1 WHERE id = ?", channelId));
+            assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("UPDATE " + channelsTable
+                    + " SET synced_profile_version = NULL WHERE id = ?", channelId));
+            assertThrows(DataIntegrityViolationException.class, () -> jdbc.update("INSERT INTO " + channelsTable
+                    + " (streamer_id, name, slug, status, synced_profile_version) VALUES (?, ?, ?, ?, ?)",
+                    UUID.randomUUID(), "Negative", "negative-version", "ACTIVE", -1L));
             assertEquals(0, upgraded.migrate().migrationsExecuted);
         } finally {
             jdbc.execute("DROP SCHEMA IF EXISTS \"" + schema + "\" CASCADE");
@@ -295,6 +335,42 @@ class ChannelPersistenceTest {
         assertEquals(saved.getId(), channels.findBySlug(saved.getSlug()).orElseThrow().getId());
         assertTrue(channels.existsByStreamerId(saved.getStreamerId()));
         assertTrue(channels.existsBySlug(saved.getSlug()));
+    }
+
+    @Test
+    @Transactional
+    void findsByUserIdForUpdateAndInsertsIfAbsentWithSyncedProfileVersion() {
+        UUID firstUserId = UUID.randomUUID();
+        UUID firstStreamerId = UUID.randomUUID();
+        int inserted = channels.insertIfAbsent(
+                firstStreamerId,
+                firstUserId,
+                "Initial Name",
+                "channel-" + firstStreamerId,
+                "https://example.com/initial.png",
+                ChannelStatus.ACTIVE.name(),
+                4L);
+        assertEquals(1, inserted);
+
+        int duplicate = channels.insertIfAbsent(
+                firstStreamerId,
+                firstUserId,
+                "Changed Name",
+                "channel-" + firstStreamerId,
+                "https://example.com/changed.png",
+                ChannelStatus.ACTIVE.name(),
+                9L);
+        assertEquals(0, duplicate);
+
+        entityManager.clear();
+        ChannelEntity locked = channels.findByUserIdForUpdate(firstUserId).orElseThrow();
+        assertEquals("Initial Name", locked.getName());
+        assertEquals(4L, locked.getSyncedProfileVersion());
+
+        locked.setDeletedAt(LocalDateTime.now());
+        channels.saveAndFlush(locked);
+        entityManager.clear();
+        assertTrue(channels.findByUserIdForUpdate(firstUserId).isEmpty());
     }
 
     @Test

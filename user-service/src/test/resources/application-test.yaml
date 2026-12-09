@@ -3,10 +3,18 @@ app:
     channel: http://127.0.0.1:1/channel
 
 spring:
+  kafka:
+    bootstrap-servers: localhost:9092
+    producer:
+      properties:
+        max.block.ms: 1000
   datasource:
     url: jdbc:h2:mem:login;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
     username: sa
     password: ""
+
+profile-sync:
+  topic: user.profile.updated.v1
 
 jwt:
   signer-key: 1234567890123456789012345678901234567890123456789012345678901234

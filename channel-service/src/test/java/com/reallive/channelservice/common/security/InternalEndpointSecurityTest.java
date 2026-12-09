@@ -44,8 +44,7 @@ class InternalEndpointSecurityTest {
             "GET, /internal/api/channels/by-streamer/id/streaming-context",
             "POST, /internal/api/categories/validate",
             "POST, /internal/api/channels/livestream-summaries",
-            "POST, /internal/api/channels/id/chat-access",
-            "PATCH, /internal/api/channels/by-streamer/id/avatar"
+            "POST, /internal/api/channels/id/chat-access"
     })
     void internalCallsBypassAllTokenVerification(String method, String path) throws Exception {
         mvc.perform(request(HttpMethod.valueOf(method), path))
@@ -63,6 +62,8 @@ class InternalEndpointSecurityTest {
     @Test
     void clientFacingAndUnregisteredInternalPathsStayProtected() throws Exception {
         mvc.perform(request(HttpMethod.POST, "/internal/api/channels")).andExpect(status().isUnauthorized());
+        mvc.perform(request(HttpMethod.PATCH, "/internal/api/channels/by-streamer/id/avatar"))
+                .andExpect(status().isUnauthorized());
         mvc.perform(get("/api/private")).andExpect(status().isUnauthorized());
         mvc.perform(get("/internal/api/unknown")).andExpect(status().isUnauthorized());
         verifyNoInteractions(decoder, authorities);
