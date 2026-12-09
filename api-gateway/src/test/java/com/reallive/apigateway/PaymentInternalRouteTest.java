@@ -105,13 +105,18 @@ class PaymentInternalRouteTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void internalProfileEditIsNeverRouted(boolean authenticated) throws Exception {
-        var request = client.patch().uri("/user/internal/api/users/" + UUID.randomUUID() + "/channel-profile");
-        if (authenticated) {
-            request.cookie("access_token", accessToken());
+    void internalProfileEndpointsAreNeverRouted(boolean authenticated) throws Exception {
+        UUID userId = UUID.randomUUID();
+        for (var request : new WebTestClient.RequestHeadersSpec<?>[] {
+                client.get().uri("/user/internal/api/users/" + userId + "/channel-profile"),
+                client.patch().uri("/user/internal/api/users/" + userId + "/channel-profile")
+        }) {
+            if (authenticated) {
+                request.cookie("access_token", accessToken());
+            }
+            request.exchange().expectStatus().isNotFound()
+                    .expectBody().returnResult();
         }
-        request.exchange().expectStatus().isNotFound()
-                .expectBody().returnResult();
     }
 
     @ParameterizedTest
