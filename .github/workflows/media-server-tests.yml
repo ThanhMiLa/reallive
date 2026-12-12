@@ -1,0 +1,52 @@
+name: Media Server tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test media-server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    defaults:
+      run:
+        working-directory: media-server
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: media-server/go.mod
+          cache-dependency-path: media-server/go.sum
+      - name: Check formatting and vet
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go vet -tags=integration ./...
+      - name: Run unit tests
+        run: go test -race -coverprofile=coverage.out ./...
+      - name: Build static binary
+        run: CGO_ENABLED=0 go build -trimpath -o bin/media-hook ./cmd/media-hook
+      - name: Run Kafka integration tests
+        run: go test -race -v -tags=integration ./integration/...
+      - name: Build and smoke-check Docker image
+        working-directory: .
+        run: |
+          docker build -f media-server/docker/Dockerfile -t reallive-media-server:1.21.2 .
+          docker run --rm --entrypoint /bin/sh reallive-media-server:1.21.2 -c 'id && ! command -v python3 && command -v pidof && test -x /mediamtx && test -x /usr/local/bin/media-hook'
+      - name: Upload test coverage
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-coverage-media-server
+          path: media-server/coverage.out
+          if-no-files-found: warn
+          retention-days: 7

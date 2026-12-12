@@ -31,7 +31,7 @@ This monorepo contains independently built applications:
 - `chat-service/`: NestJS and TypeScript; implementation and unit tests are in `src/`, with end-to-end tests in `test/`. Follow [Chat service conventions](chat-service/AGENTS.md).
 - `media-worker/`: Go 1.26 thumbnail worker (`hibiken/asynq` + Redis + FFmpeg + Cloudflare R2); entrypoints are in `cmd/`, implementation and unit/contract tests in `internal/`, and end-to-end/container integration tests in `integration/`.
 - `media-edge/`: OpenResty (Nginx + LuaJIT) self-hosted HLS edge caching proxy and stateless RS256/JWKS verifier fronting `media-server`.
-- `media-server/`: MediaMTX origin server container configuration and webhook scripts.
+- `media-server/`: MediaMTX origin server container configuration and Go 1.26 lifecycle helper (`cmd/media-hook`, `internal/`, `integration/`, `franz-go` Kafka hooks, startup recovery entrypoint, and healthcheck).
 - `web-app/`: React, TypeScript, and Vite; code and imported assets are in `src/`, static assets in `public/`. Follow [Web app conventions](web-app/AGENTS.md) for UI work.
 - `mobile-app/`: Kotlin and Jetpack Compose Android app; code and resources are under `app/src/main/`, with `test/` and `androidTest/` alongside it.
 - `docs/`: product requirements, architecture, and database design.
@@ -58,6 +58,7 @@ Run commands inside the relevant module; there is no root build orchestrator.
 - Web: `npm run dev` starts Vite; `npm run build` checks TypeScript and builds; `npm run lint` runs ESLint.
 - Chat: `npm run start:dev` starts watch mode; `npm run build` compiles; `npm run lint` runs Oxlint; `npm run format` applies Prettier.
 - Media edge: build its container with `docker build -t reallive-media-edge ./media-edge`; verify end-to-end edge auth, caching, and FFmpeg thumbnail capture with `python3 scripts/testing/streaming/test_media_edge.py`.
+- Media server: `gofmt -l .`, `go vet ./...`, `go vet -tags=integration ./...`, `go test -race ./...`, and `go test -race -tags=integration ./integration/...` inside `media-server/`; compile its static binary with `CGO_ENABLED=0 go build -trimpath -o bin/media-hook ./cmd/media-hook`; build its container from the repository root with `docker build -f media-server/docker/Dockerfile -t reallive-media-server:1.21.2 .`.
 - Media worker: `go run ./cmd/media-worker` starts the worker; `CGO_ENABLED=0 go build -o bin/media-worker ./cmd/media-worker` compiles; `gofmt -l .` and `go vet ./...` check formatting and static analysis; `go test -race ./...` runs unit and HTTP contract tests; `go test -race -tags=integration ./...` runs Redis, S3, and Docker integration tests. Build its container with `docker build -t reallive-media-worker ./media-worker`.
 - Android: `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` builds, tests, and lints. Run `:app:connectedDebugAndroidTest` with a device or emulator.
 
@@ -67,7 +68,7 @@ Match existing files: four-space indentation for Java/Kotlin, standard `gofmt` t
 
 ## Testing Guidelines
 
-Java uses JUnit Jupiter/Spring Boot tests named `*Test.java` or `*Tests.java`. Chat uses Jest: `npm test`, `npm run test:e2e`, and `npm run test:cov`; name tests `*.spec.ts` and `*.e2e-spec.ts`. Media worker uses Go `testing` (`*_test.go`) and `testcontainers-go` (`-tags=integration`). Android uses JUnit 4 and AndroidX instrumentation. See the Web app conventions for its Node and Vitest suites. Add relevant regression tests for behavior changes.
+Java uses JUnit Jupiter/Spring Boot tests named `*Test.java` or `*Tests.java`. Chat uses Jest: `npm test`, `npm run test:e2e`, and `npm run test:cov`; name tests `*.spec.ts` and `*.e2e-spec.ts`. Media server and media worker use Go `testing` (`*_test.go`) and `testcontainers-go` (`-tags=integration`). Android uses JUnit 4 and AndroidX instrumentation. See the Web app conventions for its Node and Vitest suites. Add relevant regression tests for behavior changes.
 
 Run the checks relevant to the affected modules and behavior. For documentation-only changes, verify affected links and run `git diff --check`. Report the checks actually run and any failures or checks that could not be completed.
 

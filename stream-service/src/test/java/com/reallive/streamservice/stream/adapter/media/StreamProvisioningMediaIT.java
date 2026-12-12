@@ -150,14 +150,9 @@ class StreamProvisioningMediaIT extends PostgresIntegrationTestSupport {
                                     command.withEntrypoint(
                                             "/bin/sh",
                                             "-c",
-                                            "while true; do python3 /hooks/media_entrypoint.py /mediamtx /mediamtx.yml; done"))
-                    .withCopyToContainer(Transferable.of(mediaConfiguration()), "/mediamtx.yml")
+                                            "while true; do /usr/local/bin/media-hook entrypoint /mediamtx /mediamtx.yml; done"))
                     .withCopyToContainer(
-                            Transferable.of(hookScript("media_entrypoint.py"), 0755),
-                            "/hooks/media_entrypoint.py")
-                    .withCopyToContainer(
-                            Transferable.of(hookScript("media_hook.py"), 0755),
-                            "/hooks/media_hook.py")
+                            Transferable.of(mediaConfiguration(), 0644), "/mediamtx.yml")
                     .withExtraHost("host.docker.internal", "host-gateway")
                     .withEnv(
                             "MTX_AUTHJWTJWKS",
@@ -697,14 +692,6 @@ class StreamProvisioningMediaIT extends PostgresIntegrationTestSupport {
             return Files.readString(configPath);
         } catch (Exception exception) {
             throw new IllegalStateException("Cannot read pinned MediaMTX configuration");
-        }
-    }
-
-    private static byte[] hookScript(String name) {
-        try {
-            return Files.readAllBytes(REPOSITORY.resolve("media-server/hooks/" + name));
-        } catch (Exception exception) {
-            throw new IllegalStateException("Cannot read media hook script " + name, exception);
         }
     }
 }
