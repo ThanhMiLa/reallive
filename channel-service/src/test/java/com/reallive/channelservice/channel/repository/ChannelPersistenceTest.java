@@ -265,7 +265,7 @@ class ChannelPersistenceTest {
 
     @Test
     void syncedProfileVersionMigrationDefaultsExistingRowsAndRejectsNegativeValues() {
-        String schema = "channel_profile_version_upgrade_" + UUID.randomUUID().toString().replace("-", "");
+        String schema = "profile_version_upgrade_" + UUID.randomUUID().toString().replace("-", "");
         Flyway initial = Flyway.configure().dataSource(jdbc.getDataSource())
                 .schemas(schema).defaultSchema(schema).target("8").load();
         try {
