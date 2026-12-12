@@ -92,3 +92,9 @@
 - Manage Banned Accounts
 - Manage System Settings
 - View Platform Analytics
+
+## XII - AI Agent
+- AI Channel Moderator Agent (Realtime Chat Moderation)
+- AI Streamer Co-pilot (Live Stream Operations Assistant)
+- AI Viewer Concierge & Discovery Agent (Smart Discovery & Stream Catch-up)
+- AI VOD & Highlight Agent (Post-Stream Highlight & VOD Automation)
