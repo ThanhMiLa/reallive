@@ -86,7 +86,7 @@ sequenceDiagram
     autonumber
     participant OBS as OBS
     participant MTX as MediaMTX
-    participant Hook as media_hook.py
+    participant Hook as media-hook (Go)
     participant K as Kafka
     participant C as Stream Service Consumer
     participant UC as User / Channel Service
@@ -129,7 +129,7 @@ sequenceDiagram
 ```
 
 > **Cơ chế bất đồng bộ qua Kafka & phạm vi hiện tại:**
-> - **Giữ thứ tự theo kênh & retry phía hook**: `media_hook.py` gắn Kafka key là `ingestKeyId` để mọi sự kiện `ONLINE`/`OFFLINE` của cùng một kênh đi vào cùng partition (xử lý tuần tự). Nếu broker tạm lỗi, hook thử lại tối đa `3` lần trong deadline `10s` với cùng `eventId` (đã loại bỏ hoàn toàn HTTP endpoint `POST /stream/internal/api/media-events`).
+> - **Giữ thứ tự theo kênh & retry phía hook**: `media-hook` (Go, `franz-go`) gắn Kafka key là `ingestKeyId` để mọi sự kiện `ONLINE`/`OFFLINE` của cùng một kênh đi vào cùng partition (xử lý tuần tự). Nếu broker tạm lỗi, hook thử lại tối đa `3` lần trong deadline `10s` với cùng `eventId` (đã loại bỏ hoàn toàn HTTP endpoint `POST /stream/internal/api/media-events`).
 > - **Consumer & Dead-Letter Topic (`stream.media.ingest-events.v1.dlt`)**: `MediaIngestEventConsumer` (`ack-mode: record`, `enable-auto-commit: false`) chuyển tiếp event vào `StreamMediaLifecycleServiceImpl.onOnline()` / `onOffline()` (dedup theo `mediaEventId` trong `stream_status_history`). Payload sai contract hoặc lệch key (`STREAM_REQUEST_INVALID`) được đẩy thẳng sang `.dlt`; lỗi tạm thời (MediaMTX Control API / DB) thử lại tối đa `2` lần (`backoff 1s`) trước khi vào `.dlt`.
 > - **Đối soát tự phục hồi (`StreamMediaReconciliationScheduler`)**: Chạy định kỳ mỗi `15s` song song với Kafka (tùy chỉnh qua `STREAM_RECONCILIATION_*`) và chạy ngay bất đồng bộ sau callback `restore-ingest-paths` khi MediaMTX khởi động lại. Để tránh đụng độ message Kafka đang bay, chế độ định kỳ chỉ tự bù `ONLINE` / `OFFLINE` khi thấy lệch qua `≥ 2` vòng và `≥ 15s` (và dọn `live/*` mồ côi sau `≥ 30s`), dưới khóa `FOR UPDATE` của `StreamMediaLifecycleServiceImpl`.
 
@@ -205,7 +205,7 @@ sequenceDiagram
     autonumber
     participant OBS as OBS
     participant MTX as MediaMTX
-    participant Hook as media_hook.py
+    participant Hook as media-hook (Go)
     participant K as Kafka
     participant SS as Stream Service API
     participant W as Operation Worker / Reconciler
