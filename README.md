@@ -7,6 +7,7 @@
 <p>
   <img src="https://img.shields.io/badge/Spring_Boot-4.1.1-6DB33F?logo=springboot" alt="Spring Boot 4.1.1" />
   <img src="https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white" alt="Java 21" />
+  <img src="https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white" alt="Go 1.26" />
   <img src="https://img.shields.io/badge/NestJS-12-E0234E?logo=nestjs" alt="NestJS 12" />
   <img src="https://img.shields.io/badge/PostgreSQL-17-336791?logo=postgresql" alt="PostgreSQL 17" />
   <img src="https://img.shields.io/badge/MongoDB-8.0-47A248?logo=mongodb" alt="MongoDB 8.0" />
@@ -45,30 +46,13 @@
 | **Personalized Channel Discovery** | Discover and recommend channels tailored to viewer interests and categories. |
 | **Live Stream Moderation** | Empower streamers and channel moderators to ban disruptive viewers and enforce channel rules in real time during live broadcasts. |
 
-## Service Decomposition
-
-| Module | Local Port | Stack | Responsibility | Status |
-| :--- | :---: | :--- | :--- | :---: |
-| [api-gateway](api-gateway/README.md) | `8888` | Java 21, Spring Cloud Gateway, Redis | Single API entry point, JWT auth, CORS, routing & rate limiting | Implemented |
-| [user-service](user-service/README.md) | `8080` | Java 21, Spring Boot, PostgreSQL, Redis, Kafka, R2 | Identity, auth (JWT/OAuth2), profiles, roles, streamer onboarding | Implemented |
-| [channel-service](channel-service/README.md) | `8081` | Java 21, Spring Boot, PostgreSQL, Redis, R2 | Channel profiles, categories, followers, channel moderators | Implemented |
-| [stream-service](stream-service/README.md) | `8082` | Java 21, Spring Boot, PostgreSQL, Redis, Kafka | Stream sessions, stream keys, JWKS auth, CCU tracking, thumbnail orchestration | Implemented |
-| [payment-service](payment-service/README.md) | `8083` | Java 21, Spring Boot, PostgreSQL, Redis, VNPay | Coin wallets, deposits, virtual gifts, donations & streamer revenue | Implemented |
-| [notification-service](notification-service/README.md) | `8085` | Java 21, Spring Boot, PostgreSQL, Redis, Kafka, SendGrid | Event-driven email & user notification delivery with retry tracking | Implemented |
-| [chat-service](chat-service/README.md) | `3001` | Node.js, NestJS, Socket.IO, MongoDB, Redis | Authenticated realtime livestream chat & cursor-paginated history | Implemented |
-| [media-server](media-server/README.md) | `1935` / `9997` | MediaMTX, Docker, Python hooks | RTMP ingest, HLS origin, JWKS auth & Kafka lifecycle webhooks | Implemented |
-| [media-edge](media-edge/README.md) | `8898` | OpenResty (Nginx + LuaJIT) | Self-hosted HLS edge cache, stateless RS256/JWKS verifier & CCU collector | Implemented |
-| [media-worker](media-worker/README.md) | `8090` | Node.js, NestJS, BullMQ, FFmpeg, R2 | Queued HLS frame extraction & thumbnail upload worker | Implemented |
-| [web-app](web-app/README.md) | `5173` | React 19, TypeScript, Vite, Tailwind CSS, `hls.js` | Browser UI for viewers, streamers, moderators & admins | Implemented |
-| [vod-service](vod-service/) | `8084` | Java 21, Spring Boot, PostgreSQL, Kafka | Recorded livestream metadata & VOD publishing | Scaffold |
-| [mobile-app](mobile-app/) | — | Kotlin, Jetpack Compose, Material 3 | Native Android client | Scaffold |
-
 ## Getting Started
 
 ### Prerequisites
 
 - **Docker Compose** `2.23.1+`
 - **Java 21** (Maven Wrapper `./mvnw` included)
+- **Go 1.26+** (only if running `media-worker` locally outside Docker)
 - **Node.js 20+** & `npm`
 
 ### 1. Clone & Setup Environment
