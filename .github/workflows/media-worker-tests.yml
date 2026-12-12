@@ -22,32 +22,30 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-go@v7.1.0
         with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: media-worker/package-lock.json
+          go-version-file: media-worker/go.mod
+          cache-dependency-path: media-worker/go.sum
       - name: Install FFmpeg
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
-      - name: Install dependencies
-        run: npm ci
-      - name: Lint
-        run: npm run lint
-      - name: Run unit tests
-        run: npm run test:cov
-      - name: Run HTTP contract tests
-        run: npm run test:e2e
-      - name: Build
-        run: npm run build
+      - name: Check formatting and vet
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go vet -tags=integration ./...
+      - name: Run unit and HTTP contract tests
+        run: go test -race -coverprofile=coverage.out ./...
+      - name: Build binary
+        run: CGO_ENABLED=0 go build -trimpath -o bin/media-worker ./cmd/media-worker
       - name: Run integration tests
-        run: npm run test:integration -- --runInBand
+        run: go test -race -v -tags=integration ./internal/queue/... ./internal/processor/... ./integration/...
       - name: Upload test coverage
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: test-coverage-media-worker
-          path: media-worker/coverage/
+          path: media-worker/coverage.out
           if-no-files-found: warn
           retention-days: 7

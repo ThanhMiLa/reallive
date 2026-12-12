@@ -1,6 +1,6 @@
 # Livestream Thumbnail Worker Contract
 
-Contract dùng chung giữa Stream Service (Java) và `media-worker` (NestJS) cho tính năng thumbnail livestream. Worker tiếp nhận job qua BullMQ/Redis, trích JPEG bằng FFmpeg, upload R2 và callback để backend cập nhật DB. Consumer mặc định tắt, bật có chủ đích khi đủ cấu hình.
+Contract dùng chung giữa Stream Service (Java) và `media-worker` (Golang) cho tính năng thumbnail livestream. Worker tiếp nhận job qua Asynq/Redis, trích JPEG bằng FFmpeg, upload R2 và callback để backend cập nhật DB. Consumer mặc định tắt, bật có chủ đích khi đủ cấu hình.
 
 - Base URL của Worker trong môi trường nội bộ: `http://media-worker:8090` (cấu hình khi triển khai; không public qua Gateway).
 - API nội bộ không yêu cầu token hay account cookie/JWT. Truy cập dựa trên mạng nội bộ; Gateway không expose các endpoint này.
@@ -18,7 +18,7 @@ Content-Type: application/json
 | Field | Kiểu | Bắt buộc | Quy tắc |
 | --- | --- | --- | --- |
 | `jobs` | array | Có | 1 đến `MEDIA_WORKER_MAX_BATCH_SIZE` phần tử, mặc định tối đa 50 |
-| `jobs[].jobId` | string | Có | UUID do Stream Service tạo; dùng làm BullMQ job ID |
+| `jobs[].jobId` | string | Có | UUID do Stream Service tạo; dùng làm queue task/job ID |
 | `jobs[].sessionId` | string | Có | UUID của stream session |
 | `jobs[].playbackUrl` | string | Có | URL tuyệt đối, phải trỏ đúng MediaMTX base URL đã cấu hình và path `/live/{sessionId}/index.m3u8` |
 | `jobs[].readToken` | string | Có | Read JWT do Stream Service ký; Worker không ghi giá trị này vào log/error |
@@ -59,7 +59,7 @@ Request body mặc định giới hạn 262.144 byte (`MEDIA_WORKER_MAX_BODY_BYT
 
 ### 1.3. Response khi tiếp nhận
 
-Worker trả `202 Accepted` sau khi thêm job vào BullMQ hoặc xác nhận job ID đã tồn tại.
+Worker trả `202 Accepted` sau khi thêm job vào Redis queue (Asynq) hoặc xác nhận job ID đã tồn tại.
 
 ```json
 {
@@ -164,7 +164,7 @@ Worker trả lỗi JSON theo cấu trúc:
 
 ## 4. Fixtures
 
-Fixtures nằm trong [`fixtures/`](fixtures/) và được đọc trực tiếp bởi test Node; có thể dùng cho test Java ở các step sau.
+Fixtures nằm trong [`fixtures/`](fixtures/) và được đọc trực tiếp bởi contract test của Go (`media-worker`) và Java (`stream-service`).
 
 | File | Mục đích |
 | --- | --- |

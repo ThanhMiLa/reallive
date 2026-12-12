@@ -1,10 +1,12 @@
-node_modules
-dist
+bin
+media-worker
 coverage
-*.tsbuildinfo
+coverage.out
+*.test
+integration
 .env
 .env.*
 !.env.example
-test
 .git
 .DS_Store
+README.md
