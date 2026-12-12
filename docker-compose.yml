@@ -31,9 +31,8 @@ services:
     healthcheck:
       test:
         - CMD
-        - python3
-        - -c
-        - 'import pathlib, socket; assert pathlib.Path("/tmp/media-startup-ready").is_file(); [socket.create_connection(("127.0.0.1", port), timeout=2).close() for port in (1935, 8888, 9997)]'
+        - /usr/local/bin/media-hook
+        - healthcheck
       interval: 5s
       timeout: 3s
       retries: 10

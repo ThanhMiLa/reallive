@@ -1,6 +1,8 @@
 **
 !media-server/
-!media-server/hooks/
-!media-server/hooks/media_hook.py
-!media-server/hooks/media_entrypoint.py
-!media-server/hooks/requirements.txt
+!media-server/go.mod
+!media-server/go.sum
+!media-server/cmd/
+!media-server/cmd/**
+!media-server/internal/
+!media-server/internal/**

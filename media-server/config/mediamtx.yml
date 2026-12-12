@@ -27,7 +27,7 @@ playback: false
 pathDefaults:
   source: publisher
   overridePublisher: false
-  runOnOnline: python3 /hooks/media_hook.py online
-  runOnOffline: python3 /hooks/media_hook.py offline
+  runOnOnline: /usr/local/bin/media-hook hook online
+  runOnOffline: /usr/local/bin/media-hook hook offline
 
 paths: {}
