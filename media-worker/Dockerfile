@@ -1,19 +1,18 @@
 # syntax=docker/dockerfile:1
 
-FROM node:24-bookworm-slim AS build
+FROM golang:1.26-bookworm AS build
 
-WORKDIR /app
+WORKDIR /src
 
-COPY package.json package-lock.json ./
-RUN npm ci
+COPY go.mod go.sum ./
+RUN go mod download
 
-COPY tsconfig.json tsconfig.build.json nest-cli.json ./
-COPY src ./src
-RUN npm run build
-RUN npm prune --omit=dev
+COPY cmd ./cmd
+COPY internal ./internal
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/media-worker ./cmd/media-worker
 
 
-FROM node:24-bookworm-slim AS runtime
+FROM debian:bookworm-slim AS runtime
 
 ARG DEBIAN_FRONTEND=noninteractive
 
@@ -31,16 +30,14 @@ ENV NODE_ENV=production \
     PORT=8090 \
     MEDIA_WORKER_TEMP_DIR=/var/lib/media-worker/tmp
 
-COPY --from=build --chown=mediaworker:mediaworker /app/node_modules ./node_modules
-COPY --from=build --chown=mediaworker:mediaworker /app/dist ./dist
-COPY --chown=mediaworker:mediaworker package.json ./
+COPY --from=build --chown=mediaworker:mediaworker /out/media-worker /app/media-worker
 
 USER mediaworker
 
 EXPOSE 8090
 
-HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
-    CMD ["node", "-e", "const port = process.env.PORT || 8090; fetch(`http://127.0.0.1:${port}/health/live`).then((response) => { if (!response.ok) process.exit(1); }).catch(() => process.exit(1));"]
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD ["/app/media-worker", "healthcheck"]
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["node", "dist/main.js"]
+CMD ["/app/media-worker"]
