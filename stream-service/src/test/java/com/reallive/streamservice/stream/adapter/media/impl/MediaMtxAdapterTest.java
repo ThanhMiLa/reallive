@@ -166,7 +166,7 @@ class MediaMtxAdapterTest {
                                         + ingestKeyId
                                         + "?token="
                                         + relayJwt,
-                                "python3 /hooks/media_hook.py online",
+                                "/usr/local/bin/media-hook hook online",
                                 "");
         unavailable(() -> adapter.ensurePlaybackPath(sessionId, ingestKeyId, relayJwt));
     }

@@ -56,7 +56,7 @@ class BenchmarkHelpersTest(unittest.TestCase):
                 self.assertEqual(sent_posts[path_name][hook], "")
 
         # Inherited non-empty hook must fail verification.
-        effective_cfg["ingest/k1"]["runOnOnline"] = "python3 /hooks/media_hook.py online"
+        effective_cfg["ingest/k1"]["runOnOnline"] = "/usr/local/bin/media-hook hook online"
         with self.assertRaises(RuntimeError):
             bench.verify_path_hooks_cleared("ingest/k1", fetch_json=fake_fetch)
 
