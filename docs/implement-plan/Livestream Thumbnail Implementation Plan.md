@@ -1,7 +1,7 @@
 # Kế hoạch triển khai Livestream Thumbnail
 
 File đích: docs/Implement Plan/Livestream Thumbnail Implementation Plan.md  
-Trạng thái: Step 1 (THM-101–THM-104) hoàn tất ngày 2026-11-04; Step 2 (THM-201–THM-204) hoàn tất ngày 2026-11-05; Step 3 (THM-301–THM-306) hoàn tất ngày 2026-11-05; Step 4 (THM-401–THM-405) đã triển khai và kiểm chứng tích hợp trực tiếp Stream Service → Media Worker → Redis/PostgreSQL; kiểm chứng crash/shutdown khi pipeline đang chạy chuyển sang Step 5; Step 5–6 đã triển khai và đã kiểm chứng chụp/upload thực tế khi nghiệm thu Step 7; Step 7 (THM-701–THM-705) đã được người dùng nghiệm thu ngày 2026-11-06 với livestream, R2 và DB thật; integration pipeline tự động còn hoãn theo yêu cầu; người dùng chốt phạm vi thumbnail hiện tại với Step 8 triển khai một phần.
+Trạng thái: Step 1 (THM-101–THM-104) hoàn tất ngày 2026-11-04; Step 2 (THM-201–THM-204) hoàn tất ngày 2026-11-05; Step 3 (THM-301–THM-306) hoàn tất ngày 2026-11-05; Step 4 (THM-401–THM-405) đã triển khai và kiểm chứng tích hợp trực tiếp Stream Service → Media Worker → Redis/PostgreSQL; Step 5–6 đã triển khai và kiểm chứng chụp/upload; Step 7 (THM-701–THM-705) đã được người dùng nghiệm thu ngày 2026-11-06 với livestream, R2 và DB thật. Ngày 2026-12-12, `media-worker/` đã được refactor hoàn toàn từ NestJS/TypeScript/BullMQ sang **Golang + `hibiken/asynq`** (giữ nguyên toàn bộ HTTP/error/R2/callback contract và bổ sung full pipeline E2E integration tests).
 
 Nguồn: docs/architecture/Livestream Thumbnail Architecture and Flow.md.
 
@@ -9,7 +9,7 @@ Nguồn: docs/architecture/Livestream Thumbnail Architecture and Flow.md.
 
 Triển khai phần tạo và cập nhật thumbnail tương ứng bước 1–11 của workflow kiến trúc: Stream Service lập lịch theo từng session, giao công việc cho Media Worker, Worker dùng FFmpeg tạo JPEG và upload R2, sau đó callback để backend cập nhật kết quả vào DB.
 
-Kiến trúc sử dụng FeignClient + HTTP, NestJS, BullMQ/Redis, FFmpeg và Cloudflare R2 theo tài liệu đã chốt.
+Kiến trúc hiện tại sử dụng FeignClient + HTTP, Golang (`net/http`), `hibiken/asynq` / Redis, FFmpeg (`os/exec` + `pipe:3`) và Cloudflare R2 (`aws-sdk-go-v2`). *(Phiên bản triển khai ban đầu tháng 11/2026 dùng NestJS + BullMQ và đã được chuyển sang Golang ngày 2026-12-12.)*
 
 Phạm vi đợt này gồm scheduler, queue, xử lý ảnh, upload R2, callback, cập nhật DB và cleanup. Bước 12 về cung cấp dữ liệu và hiển thị thumbnail sẽ triển khai sau; API danh sách livestream, dữ liệu card từ Channel Service, bổ sung thumbnail vào API đọc hiện có và giao diện Browse chưa thuộc đợt này. Trang watch, transcoding, viewer count, chat, donate và upload thumbnail thủ công nằm ngoài plan này.
 
@@ -21,7 +21,7 @@ Phạm vi đợt này gồm scheduler, queue, xử lý ảnh, upload R2, callbac
 | StreamSessionRepository | Bổ sung truy vấn đến hạn và cập nhật job dưới khóa |
 | MediaJwtIssuer | Tái sử dụng logic ký Read JWT với quyền đọc đúng path |
 | FeignClient và cấu hình không retry | Gửi batch; scheduler chịu trách nhiệm gửi lại |
-| Redis trong Docker Compose | Lưu queue BullMQ với prefix riêng |
+| Redis trong Docker Compose | Lưu queue Asynq (`hibiken/asynq`) với tên queue cấu hình qua `MEDIA_WORKER_QUEUE_PREFIX` |
 
 ## 2. Quyết định triển khai và contract
 
@@ -90,7 +90,7 @@ Response 202 trả kết quả theo từng phần tử:
 }
 ```
 
-- Job đã tồn tại trong BullMQ vẫn được xác nhận tiếp nhận.
+- Job đã tồn tại trong Asynq/Redis vẫn được xác nhận tiếp nhận.
 - Chỉ ID thuộc acceptedJobIds được chuyển sang ACCEPTED.
 - Redis lỗi khiến kết quả tiếp nhận không xác định: trả 503; backend gửi lại cùng ID.
 - Request sai schema: 400; sai token nội bộ: 401.
@@ -137,7 +137,7 @@ Hai API dùng token nội bộ từ biến môi trường, không dùng account 
 | Timeout upload R2 | 10 giây |
 | Timeout callback | 5 giây |
 | JPEG | Khung 640 × 360, giữ tỉ lệ bằng padding |
-| Giữ job BullMQ đã kết thúc | Tối thiểu 24 giờ |
+| Giữ job/task đã kết thúc | Tối thiểu 24 giờ (`asynq.Retention` / archived) |
 | Quét file tạm (chưa triển khai) | Dự kiến mỗi giờ; chỉ xét file cũ trên 24 giờ không thuộc job đang chạy |
 
 Tất cả các giá trị trên phải cấu hình được qua biến môi trường. Validate quan hệ giữa deadline, timeout và thời gian giữ job khi khởi động.
@@ -402,7 +402,7 @@ Viết test cùng từng task; Step 8 tổng hợp kết quả.
 Công cụ kiểm thử:
 
 - Java: unit test và PostgreSQL Testcontainers cho migration, khóa và cạnh tranh cập nhật.
-- Worker: Jest; integration với Redis thật; test HTTP contract và FFmpeg với nguồn media kiểm soát được.
+- Worker: Go `testing` (`go test -race ./...`); integration với Redis thật (`testcontainers-go`), LocalStack S3 và full pipeline E2E; test HTTP contract và FFmpeg với nguồn media kiểm soát được.
 - E2E: OBS → MediaMTX → Worker → R2 → callback → Stream Service cập nhật DB; kiểm tra object ảnh và record session trực tiếp.
 
 Đạt nghiệm thu khi:

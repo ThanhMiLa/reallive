@@ -11,15 +11,15 @@ Tự động tạo và cập nhật thumbnail cho các phiên livestream đang L
 | OBS | Phát video/audio tới MediaMTX |
 | Stream Service | Quản lý lịch chụp, query session đến hạn, tạo jobId, ghép URL HLS đầy đủ, ký Read JWT, gửi batch và nhận callback cập nhật DB |
 | PostgreSQL | Lưu stream session, URL thumbnail, thời điểm cập nhật thành công thumbnail_updated_at và thông tin điều phối công việc |
-| Media Worker API | Ứng dụng Node.js + TypeScript + NestJS nhận batch qua HTTP và thêm từng công việc vào queue |
-| BullMQ / Redis | Lưu công việc đang chờ, quản lý trạng thái và hỗ trợ retry, chống nhận trùng |
+| Media Worker API | Ứng dụng Golang (`net/http`) nhận batch qua HTTP và thêm từng công việc vào queue |
+| Asynq / Redis | Lưu công việc đang chờ, quản lý trạng thái và chống nhận trùng theo `TaskID` (không tự động retry) |
 | Media Worker processor | Lấy job từ queue, chạy FFmpeg, upload ảnh lên R2, gửi callback và dọn file tạm |
 | FFmpeg | Đọc HLS từ MediaMTX, giải mã video, trích frame, resize và ghi ảnh JPEG |
 | MediaMTX trong media-server | Nhận luồng từ OBS, xác thực Read JWT và cung cấp playlist/segment cho FFmpeg và player |
 | Cloudflare R2 | Lưu ảnh thumbnail để frontend tải qua URL |
 | Frontend | Nhận thumbnailUrl từ API và hiển thị trên card livestream |
 
-Media Worker API và processor là hai vai trò của cùng ứng dụng, chạy trong môi trường riêng với Stream Service. Stream Service gọi worker bằng FeignClient; ứng dụng Node.js dùng `spawn()` để khởi chạy chương trình FFmpeg. FFmpeg không cung cấp HTTP endpoint riêng.
+Media Worker API và processor là hai vai trò của cùng ứng dụng Golang, chạy trong môi trường riêng với Stream Service. Stream Service gọi worker bằng FeignClient; ứng dụng Golang dùng `os/exec` (truyền `ffconcat` qua `pipe:3` bằng `cmd.ExtraFiles`) để khởi chạy chương trình FFmpeg. FFmpeg không cung cấp HTTP endpoint riêng.
 
 ## 3. Workflow từ đầu đến cuối
 
@@ -55,7 +55,7 @@ Media Worker API và processor là hai vai trò của cùng ứng dụng, chạy
     <tr>
       <td>5</td>
       <td>Tiếp nhận, xếp hàng và xác nhận job</td>
-      <td>Worker API tách batch thành từng job BullMQ, chống trùng theo <code>jobId</code> và chỉ nhận job mới khi queue còn chỗ. Sau xác nhận tiếp nhận <code>202</code>, Stream Service chỉ chuyển đúng job còn <code>PENDING_DISPATCH</code> sang <code>ACCEPTED</code>.</td>
+      <td>Worker API tách batch thành từng task Asynq, chống trùng theo <code>jobId</code> và chỉ nhận job mới khi queue còn chỗ. Sau xác nhận tiếp nhận <code>202</code>, Stream Service chỉ chuyển đúng job còn <code>PENDING_DISPATCH</code> sang <code>ACCEPTED</code>.</td>
     </tr>
     <tr>
       <td>6</td>
@@ -120,7 +120,7 @@ Các quy tắc dùng chung:
 - **Phân biệt công việc mới và công việc gửi lại:** scheduler vừa chọn session đến hạn để tạo job mới, vừa lấy các job `PENDING_DISPATCH` còn hạn để gửi lại. Công việc gửi lại giữ nguyên ID; không tạo lượt chụp mới cho session đang chờ.
 - **Xác nhận tiếp nhận:** nhận `202` thì đổi đúng job còn `PENDING_DISPATCH` thành `ACCEPTED`. `Connect timeout` và `readTimeout` đều giữ trạng thái hiện tại, không cần transaction bổ sung nếu không ghi thêm dữ liệu.
 - **Kết quả có thể đến trước xác nhận:** callback thành công và hợp lệ được áp dụng khi đúng `thumbnail_job_id`, session vẫn LIVE và trạng thái job là `PENDING_DISPATCH` hoặc `ACCEPTED`. Sau khi cập nhật ảnh, chuyển sang `SUCCEEDED` và giữ lại ID. Callback trùng không cập nhật lại; response `202` đến muộn không được đổi ngược trạng thái đã kết thúc.
-- **Chống trùng tại queue:** dùng `jobId` từ Stream Service làm ID của BullMQ và giữ bản ghi job, kể cả đã hoàn thành, ít nhất trong thời gian Stream Service còn có thể gửi lại công việc đó.
+- **Chống trùng tại queue:** dùng `jobId` từ Stream Service làm `TaskID` của Asynq và giữ bản ghi job, kể cả đã hoàn thành/archived, ít nhất trong thời gian Stream Service còn có thể gửi lại công việc đó.
 - **Giới hạn queue:** chỉ tiếp nhận job mới khi còn chỗ trong queue. Khi đầy, các job chưa được tiếp nhận vẫn là `PENDING_DISPATCH` để gửi lại; job trùng ID đã tồn tại vẫn được xác nhận đã tiếp nhận mà không thêm lại vào queue.
 - **Lỗi xử lý tại Worker:** chấp nhận mất một lượt thumbnail khi JWT hết hạn, FFmpeg lỗi/timeout, ghi/đọc file ảnh thất bại hoặc upload R2 không được xác nhận thành công. Worker ghi log, kết thúc job, cố gắng dọn file tạm và không retry hay callback; Stream Service giữ ảnh cũ hoặc ảnh mặc định cho frontend.
 - **Dọn file và ảnh:** lỗi xóa file tạm hoặc ảnh R2 được ghi log và dọn lại sau, không làm chạy lại FFmpeg/upload hoặc ngăn callback của ảnh đã upload thành công. Chỉ dọn file không còn được job sử dụng và object R2 không còn được tham chiếu.
@@ -152,9 +152,9 @@ flowchart TB
         WAIT -.->|"Lượt quét sau"| SCHED
     end
 
-    subgraph WORKER["Media Worker và queue BullMQ / Redis"]
+    subgraph WORKER["Media Worker (Golang) và queue Asynq / Redis"]
         API["5. API tách batch, chống trùng ID<br/>Giới hạn queue, xác nhận tiếp nhận"]
-        QUEUE[("BullMQ / Redis<br/>Mỗi phần tử là một job")]
+        QUEUE[("Asynq / Redis<br/>Mỗi phần tử là một task")]
         PROCESSOR["6. Lấy job theo concurrency<br/>Kiểm tra hạn JWT"]
         FFMPEG["7. FFmpeg đọc HLS bằng Read JWT<br/>Trích frame, resize, tạo JPEG tạm"]
         UPLOAD["8. Upload JPEG và dọn file tạm<br/>Lỗi dọn file vẫn tiếp tục callback"]

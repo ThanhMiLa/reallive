@@ -285,10 +285,10 @@ Các lệnh kiểm chứng tối thiểu:
 ./mvnw clean verify
 
 # Trong media-worker
-npm run build
-npm run lint
-npm test
-npm run test:e2e
+gofmt -l .
+go vet ./...
+go test -race ./...
+CGO_ENABLED=0 go build -o bin/media-worker ./cmd/media-worker
 
 # Trong web-app
 npm test
