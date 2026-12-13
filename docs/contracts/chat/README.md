@@ -11,11 +11,11 @@ Chat Service owns MongoDB messages and counters. Stream Service owns lifecycle, 
 External paths:
 
 - HTTP `GET /chat/api/streams/{sessionId}/messages`.
-- Socket.IO path `/chat/socket.io/`, default namespace `/`, WebSocket transport only.
+- Native WebSocket path `/chat/ws` (RFC 6455, JSON frame protocol).
 
-Gateway proxies these to HTTP/WS on Chat Service port 3001. It never routes `/internal/**` or `/{service}/internal/**`. The Socket.IO Origin must be explicitly allowed; no wildcard origins or browser-readable JWT are required. Browser requests use the existing HttpOnly `access_token` cookie.
+Gateway proxies these to HTTP/WS on Chat Service port 3001. It never routes `/internal/**` or `/{service}/internal/**`. The WebSocket `Origin` header must be explicitly allowed; no wildcard origins or browser-readable JWT are required. Browser requests use the existing HttpOnly `access_token` cookie.
 
-The chat HTTP route deduplicates `Access-Control-Allow-Origin` and `Access-Control-Allow-Credentials`, retaining the Gateway's first value when NestJS also adds CORS headers. Each response must contain only one value for each header so the browser can read credentialed chat history responses.
+The chat HTTP route deduplicates `Access-Control-Allow-Origin` and `Access-Control-Allow-Credentials`, retaining the Gateway's first value when Chat Service also adds CORS headers. Each response must contain only one value for each header so the browser can read credentialed chat history responses.
 
 Chat verifies HS512 signature, issuer, ACCESS type, subject UUID, issued-at/expiry and JTI; then reads `auth:status`, `auth:authorities` and access-token revocation keys from the same Redis database as User Service. Missing/corrupt state or dependency errors fail closed. Signed token scope is ignored, matching Auth State. Tokens and account state are revalidated on join, send and history actions. Background revalidation of idle sockets is deferred.
 
@@ -112,18 +112,24 @@ interface HistoryPage {
 
 The cursors describe page boundaries, including when hasOlder/hasNewer is false. An empty page has a newerCursor at its watermark, permitting later catch-up. Clients must use hasOlder/hasNewer to decide whether an adjacent page currently exists. Replies use the existing success envelope and `Cache-Control: no-store`. Auth and lifecycle are checked before fetching and before returning data.
 
-## Socket events and recovery
+## WebSocket events and recovery
+
+Native WebSocket frames on `/chat/ws` are JSON objects limited to 16,384 bytes. The server sends WebSocket Ping frames every 25 seconds (10-second write/pong timeout) to keep connections alive across proxies.
+
+- Client → server request: `{"id":"<optional 1..64 chars>","event":"chat:join|chat:leave|chat:send","data":{...}}`
+- Server → client ACK (when `id` is supplied): `{"id":"...","ack":true,"ok":true,"data":T}` or `{"id":"...","ack":true,"ok":false,"error":{"code","status","message","retryable"}}`
+- Server → client push event: `{"event":"chat:message","data":Message}`
 
 | Direction | Event | Payload/result |
 |---|---|---|
 | Client → server | `chat:join` | `{sessionId}`; ACK data `{sessionId, canRead, canSend, watermark}` |
-| Client → server | `chat:leave` | Leaves this socket's current room |
+| Client → server | `chat:leave` | Leaves this socket's current room; ACK data `null` (when `id` is supplied) |
 | Client → server | `chat:send` | `{sessionId, clientMessageId, content}`; ACK data is persisted Message |
 | Server → client | `chat:message` | Persisted Message |
 
-ACK shape: `{ok:true,data:T}` or `{ok:false,error:{code,status,message,retryable}}`. HTTP errors use the same error fields plus `result:null` and `timestamp`. Codes include UNAUTHENTICATED (401), ACCOUNT_BANNED/CHAT_FORBIDDEN/CHAT_BANNED (403), CHAT_NOT_FOUND (404), CHAT_REQUEST_INVALID (400), CHAT_CLOSED/CHAT_MESSAGE_CONFLICT (409), CHAT_UNAVAILABLE (503, retryable).
+HTTP errors use the same error fields (`code`, `status`, `message`, `retryable`) plus `result:null` and `timestamp`. Codes include UNAUTHENTICATED (401), ACCOUNT_BANNED/CHAT_FORBIDDEN/CHAT_BANNED (403), CHAT_NOT_FOUND (404), CHAT_REQUEST_INVALID (400), CHAT_CLOSED/CHAT_MESSAGE_CONFLICT (409), CHAT_UNAVAILABLE (503, retryable).
 
-Success is acknowledged only after persistence. A retry with the same session/sender/clientMessageId and normalized content returns the original record; different content is a conflict. An unconfirmed send keeps its original ID on retry. Socket.IO delivery alone is not a durable log.
+Success is acknowledged only after persistence. A retry with the same session/sender/clientMessageId and normalized content returns the original record; different content is a conflict. An unconfirmed send keeps its original ID on retry. WebSocket delivery alone is not a durable log.
 
 Room subscription precedes bootstrap watermark capture in the room queue. HTTP retrieves history through a committed watermark. Realtime duplicates are ignored by message ID/sequence; a gap is filled with after from the last boundary. Rejoining marks the current tail for catch-up. Catch-up is permitted only while read access and lifecycle still allow it.
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
-import { io, type Socket } from 'socket.io-client'
+import { createChatSocket, type ChatSocket } from './chat-socket'
 import { AxiosError, isAxiosError } from 'axios'
 import { chatApi } from '@/api/chat.api'
 import { refreshAccessToken } from '@/api/client'
@@ -38,7 +38,7 @@ export function useStreamChat(sessionId: string, active: boolean, onAccessError?
   const [unread, setUnread] = useState(0)
   const [followLive, setFollowLive] = useState(true)
   const followRef = useRef(true)
-  const socketRef = useRef<Socket | null>(null)
+  const socketRef = useRef<ChatSocket | null>(null)
   const checkingAccessRef = useRef(false)
   const disposedRef = useRef(true)
   const accessErrorRef = useRef(onAccessError)
@@ -69,7 +69,7 @@ export function useStreamChat(sessionId: string, active: boolean, onAccessError?
     let refreshAttempted = false
     let lastReceived = 0
     const queryKey = chatKey(userId, sessionId)
-    const socket = io(API_ORIGIN, { path: '/chat/socket.io', transports: ['websocket'], withCredentials: true, autoConnect: false })
+    const socket = createChatSocket(API_ORIGIN)
     socketRef.current = socket
     function report(error: ChatProblem) {
       if (disposed) return
@@ -81,13 +81,22 @@ export function useStreamChat(sessionId: string, active: boolean, onAccessError?
         if (error.status === 403) accessErrorRef.current?.(failure)
       }
     }
-    async function refresh() {
+    async function refresh(fromOpaqueHandshake = false) {
       if (refreshing || disposed) return
       if (refreshAttempted) { report({ code: 'UNAUTHENTICATED', status: 401, message: 'Sign in again to use chat.', retryable: false }); return }
       refreshAttempted = true
       refreshing = true
       try { await refreshAccessToken(); if (!disposed) socket.connect() }
-      catch { report({ code: 'UNAUTHENTICATED', status: 401, message: 'Sign in again to use chat.', retryable: false }) }
+      catch (err) {
+        const status = isAxiosError(err) ? err.response?.status : undefined
+        if (fromOpaqueHandshake && status !== 401 && status !== 403) {
+          refreshAttempted = false
+          report(unavailable)
+          scheduleJoin()
+          return
+        }
+        report({ code: 'UNAUTHENTICATED', status: 401, message: 'Sign in again to use chat.', retryable: false })
+      }
       finally { refreshing = false }
     }
     function scheduleJoin() {
@@ -131,16 +140,21 @@ export function useStreamChat(sessionId: string, active: boolean, onAccessError?
       if (error.status === 401) { socket.disconnect(); void refresh() }
       else if (error.retryable) scheduleJoin()
     })
-    socket.on('disconnect', () => {
+    socket.on('disconnect', (reason?: string) => {
       if (!disposed) {
         setJoined(false); setCanSend(false)
         checkingAccessRef.current = false
         setIsCheckingAccess(false)
+        if (reason === 'transport close') {
+          report(unavailable)
+          scheduleJoin()
+        }
       }
     })
     socket.on('connect_error', (error: Error & { data?: ChatProblem }) => {
       setJoined(false); report(error.data ?? unavailable)
-      if (error.data?.status === 401) void refresh()
+      if (error.data?.status === 401) void refresh(false)
+      else if (!error.data && !refreshAttempted) void refresh(true)
       else if (error.data?.retryable || !error.data) scheduleJoin()
     })
     socket.connect()

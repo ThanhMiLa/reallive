@@ -28,7 +28,7 @@ Read [commit](.agents/skills/commit/SKILL.md) when asked to prepare, organize, w
 This monorepo contains independently built applications:
 
 - `api-gateway/`, `user-service/`, `channel-service/`, `stream-service/`, `vod-service/`, `payment-service/`, and `notification-service/`: Java 21 Spring Boot services. Code lives in `src/main/java`, configuration in `src/main/resources`, and tests in `src/test/java`.
-- `chat-service/`: NestJS and TypeScript; implementation and unit tests are in `src/`, with end-to-end tests in `test/`. Follow [Chat service conventions](chat-service/AGENTS.md).
+- `chat-service/`: Go 1.26 livestream chat service (`net/http`, native WebSocket `coder/websocket`, MongoDB `mongo-driver/v2`, Redis `go-redis/v9`); entrypoints are in `cmd/`, implementation and unit tests in `internal/`, and container integration tests in `integration/`. Follow [Chat service conventions](chat-service/AGENTS.md).
 - `media-worker/`: Go 1.26 thumbnail worker (`hibiken/asynq` + Redis + FFmpeg + Cloudflare R2); entrypoints are in `cmd/`, implementation and unit/contract tests in `internal/`, and end-to-end/container integration tests in `integration/`.
 - `media-edge/`: OpenResty (Nginx + LuaJIT) self-hosted HLS edge caching proxy and stateless RS256/JWKS verifier fronting `media-server`.
 - `media-server/`: MediaMTX origin server container configuration and Go 1.26 lifecycle helper (`cmd/media-hook`, `internal/`, `integration/`, `franz-go` Kafka hooks, startup recovery entrypoint, and healthcheck).
@@ -56,7 +56,7 @@ Run commands inside the relevant module; there is no root build orchestrator.
 - Java services: `./mvnw clean verify` builds and tests; `./mvnw spring-boot:run` starts the service.
 - Node applications: `npm ci` installs dependencies from the lockfile.
 - Web: `npm run dev` starts Vite; `npm run build` checks TypeScript and builds; `npm run lint` runs ESLint.
-- Chat: `npm run start:dev` starts watch mode; `npm run build` compiles; `npm run lint` runs Oxlint; `npm run format` applies Prettier.
+- Chat: `go run ./cmd/chat-service db-indexes` provisions collections and indexes; `go run ./cmd/chat-service` starts the service; `CGO_ENABLED=0 go build -trimpath -o bin/chat-service ./cmd/chat-service` compiles; `gofmt -l .`, `go vet ./...`, and `go vet -tags=integration ./...` check formatting and static analysis; `go test -race ./...` runs unit tests; `go test -race -tags=integration ./integration/...` runs MongoDB replica-set and Redis integration tests.
 - Media edge: build its container with `docker build -t reallive-media-edge ./media-edge`; verify end-to-end edge auth, caching, and FFmpeg thumbnail capture with `python3 scripts/testing/streaming/test_media_edge.py`.
 - Media server: `gofmt -l .`, `go vet ./...`, `go vet -tags=integration ./...`, `go test -race ./...`, and `go test -race -tags=integration ./integration/...` inside `media-server/`; compile its static binary with `CGO_ENABLED=0 go build -trimpath -o bin/media-hook ./cmd/media-hook`; build its container from the repository root with `docker build -f media-server/docker/Dockerfile -t reallive-media-server:1.21.2 .`.
 - Media worker: `go run ./cmd/media-worker` starts the worker; `CGO_ENABLED=0 go build -o bin/media-worker ./cmd/media-worker` compiles; `gofmt -l .` and `go vet ./...` check formatting and static analysis; `go test -race ./...` runs unit and HTTP contract tests; `go test -race -tags=integration ./...` runs Redis, S3, and Docker integration tests. Build its container with `docker build -t reallive-media-worker ./media-worker`.
@@ -64,11 +64,11 @@ Run commands inside the relevant module; there is no root build orchestrator.
 
 ## Coding Style & Naming Conventions
 
-Match existing files: four-space indentation for Java/Kotlin, standard `gofmt` tabs for Go, and two spaces for TypeScript. Use PascalCase for classes and React components, camelCase for methods and variables, and NestJS filenames such as `app.service.ts`. Chat uses single quotes and trailing commas through Prettier. Preserve the web app's existing semicolon style. Use the rules above for detailed Java conventions and keep changes within the requested scope.
+Match existing files: four-space indentation for Java/Kotlin, standard `gofmt` tabs for Go, and two spaces for TypeScript. Use PascalCase for classes and React components, and camelCase for methods and variables. Preserve the web app's existing semicolon style. Use the rules above for detailed Java conventions and keep changes within the requested scope.
 
 ## Testing Guidelines
 
-Java uses JUnit Jupiter/Spring Boot tests named `*Test.java` or `*Tests.java`. Chat uses Jest: `npm test`, `npm run test:e2e`, and `npm run test:cov`; name tests `*.spec.ts` and `*.e2e-spec.ts`. Media server and media worker use Go `testing` (`*_test.go`) and `testcontainers-go` (`-tags=integration`). Android uses JUnit 4 and AndroidX instrumentation. See the Web app conventions for its Node and Vitest suites. Add relevant regression tests for behavior changes.
+Java uses JUnit Jupiter/Spring Boot tests named `*Test.java` or `*Tests.java`. Chat service, media server, and media worker use Go `testing` (`*_test.go`) and `testcontainers-go` (`-tags=integration`). Android uses JUnit 4 and AndroidX instrumentation. See the Web app conventions for its Node and Vitest suites. Add relevant regression tests for behavior changes.
 
 Run the checks relevant to the affected modules and behavior. For documentation-only changes, verify affected links and run `git diff --check`. Report the checks actually run and any failures or checks that could not be completed.
 

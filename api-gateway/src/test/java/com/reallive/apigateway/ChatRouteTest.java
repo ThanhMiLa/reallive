@@ -50,7 +50,7 @@ class ChatRouteTest {
                             .header(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://localhost:5173")
                             .header(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true")
                             .sendString(Mono.just("history")))
-                    .get("/chat/socket.io/", (request, response) -> response.sendWebsocket((in, out) ->
+                    .get("/chat/ws", (request, response) -> response.sendWebsocket((in, out) ->
                             out.sendString(in.receive().asString().map(frame -> "echo:" + frame)))))
             .bindNow();
     @Autowired WebTestClient client;
@@ -112,7 +112,7 @@ class ChatRouteTest {
     @Test
     void proxiesWebSocketFramesAfterCookieAuthenticatedUpgrade() throws Exception {
         String response = HttpClient.create().headers(headers -> headers.set("Cookie", "access_token=" + uncheckedToken()))
-                .websocket().uri("ws://127.0.0.1:" + port + "/chat/socket.io/?EIO=4&transport=websocket")
+                .websocket().uri("ws://127.0.0.1:" + port + "/chat/ws")
                 .handle((in, out) -> out.sendString(Mono.just("chat-frame")).then()
                         .thenMany(in.receive().asString().take(1)))
                 .blockLast(Duration.ofSeconds(10));
@@ -120,7 +120,7 @@ class ChatRouteTest {
     }
     @Test
     void rejectsUnauthenticatedWebSocketHandshake() {
-        client.get().uri("/chat/socket.io/?EIO=4&transport=websocket")
+        client.get().uri("/chat/ws")
                 .header("Upgrade", "websocket").header("Connection", "Upgrade")
                 .header("Sec-WebSocket-Version", "13").header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
                 .exchange().expectStatus().isUnauthorized()
