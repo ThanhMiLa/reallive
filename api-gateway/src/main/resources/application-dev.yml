@@ -28,7 +28,7 @@ spring:
             - id: chat-websocket
               uri: ${CHAT_WS_URI:ws://127.0.0.1:3001}
               predicates:
-                - Path=/chat/socket.io/**
+                - Path=/chat/ws
 
             - id: user-service
               uri: http://127.0.0.1:8080
