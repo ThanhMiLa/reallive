@@ -8,7 +8,6 @@
   <img src="https://img.shields.io/badge/Spring_Boot-4.1.1-6DB33F?logo=springboot" alt="Spring Boot 4.1.1" />
   <img src="https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white" alt="Java 21" />
   <img src="https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white" alt="Go 1.26" />
-  <img src="https://img.shields.io/badge/NestJS-12-E0234E?logo=nestjs" alt="NestJS 12" />
   <img src="https://img.shields.io/badge/PostgreSQL-17-336791?logo=postgresql" alt="PostgreSQL 17" />
   <img src="https://img.shields.io/badge/MongoDB-8.0-47A248?logo=mongodb" alt="MongoDB 8.0" />
   <img src="https://img.shields.io/badge/Redis-7.4-DC382D?logo=redis" alt="Redis 7.4" />
@@ -52,7 +51,7 @@
 
 - **Docker Compose** `2.23.1+`
 - **Java 21** (Maven Wrapper `./mvnw` included)
-- **Go 1.26+** (only if running `media-worker` locally outside Docker)
+- **Go 1.26+** (required for `chat-service`, and for running `media-worker` locally outside Docker)
 - **Node.js 20+** & `npm`
 
 ### 1. Clone & Setup Environment
@@ -85,7 +84,7 @@ Run each service from its own directory:
 cd <service-dir> && ./mvnw spring-boot:run
 
 # Chat service (http://localhost:3001)
-cd chat-service && npm ci && npm run start:dev
+cd chat-service && go run ./cmd/chat-service db-indexes && go run ./cmd/chat-service
 ```
 
 > **Tip:** Start `stream-service` (`8082`) when testing live streaming—`media-server` and `media-edge` call it for JWKS verification and stream webhooks.
