@@ -27,7 +27,8 @@ Read [commit](.agents/skills/commit/SKILL.md) when asked to prepare, organize, w
 
 This monorepo contains independently built applications:
 
-- `api-gateway/`, `user-service/`, `channel-service/`, `stream-service/`, `vod-service/`, `payment-service/`, and `notification-service/`: Java 21 Spring Boot services. Code lives in `src/main/java`, configuration in `src/main/resources`, and tests in `src/test/java`.
+- `api-gateway/`, `user-service/`, `channel-service/`, `stream-service/`, `payment-service/`, and `notification-service/`: Java 21 Spring Boot services. Code lives in `src/main/java`, configuration in `src/main/resources`, and tests in `src/test/java`.
+- `vod-service/`: Go 1.26 VOD service skeleton (`net/http`); entrypoint lives in `cmd/vod-service/`.
 - `chat-service/`: Go 1.26 livestream chat service (`net/http`, native WebSocket `coder/websocket`, MongoDB `mongo-driver/v2`, Redis `go-redis/v9`); entrypoints are in `cmd/`, implementation and unit tests in `internal/`, and container integration tests in `integration/`. Follow [Chat service conventions](chat-service/AGENTS.md).
 - `media-worker/`: Go 1.26 thumbnail worker (`hibiken/asynq` + Redis + FFmpeg + Cloudflare R2); entrypoints are in `cmd/`, implementation and unit/contract tests in `internal/`, and end-to-end/container integration tests in `integration/`.
 - `media-edge/`: OpenResty (Nginx + LuaJIT) self-hosted HLS edge caching proxy and stateless RS256/JWKS verifier fronting `media-server`.
@@ -57,6 +58,7 @@ Run commands inside the relevant module; there is no root build orchestrator.
 - Node applications: `npm ci` installs dependencies from the lockfile.
 - Web: `npm run dev` starts Vite; `npm run build` checks TypeScript and builds; `npm run lint` runs ESLint.
 - Chat: `go run ./cmd/chat-service db-indexes` provisions collections and indexes; `go run ./cmd/chat-service` starts the service; `CGO_ENABLED=0 go build -trimpath -o bin/chat-service ./cmd/chat-service` compiles; `gofmt -l .`, `go vet ./...`, and `go vet -tags=integration ./...` check formatting and static analysis; `go test -race ./...` runs unit tests; `go test -race -tags=integration ./integration/...` runs MongoDB replica-set and Redis integration tests.
+- VOD: `go run ./cmd/vod-service` starts the service; `CGO_ENABLED=0 go build -trimpath -o bin/vod-service ./cmd/vod-service` compiles; `gofmt -l .`, `go vet ./...`, and `go test -race ./...` check formatting, static analysis, and tests.
 - Media edge: build its container with `docker build -t reallive-media-edge ./media-edge`; verify end-to-end edge auth, caching, and FFmpeg thumbnail capture with `python3 scripts/testing/streaming/test_media_edge.py`.
 - Media server: `gofmt -l .`, `go vet ./...`, `go vet -tags=integration ./...`, `go test -race ./...`, and `go test -race -tags=integration ./integration/...` inside `media-server/`; compile its static binary with `CGO_ENABLED=0 go build -trimpath -o bin/media-hook ./cmd/media-hook`; build its container from the repository root with `docker build -f media-server/docker/Dockerfile -t reallive-media-server:1.21.2 .`.
 - Media worker: `go run ./cmd/media-worker` starts the worker; `CGO_ENABLED=0 go build -o bin/media-worker ./cmd/media-worker` compiles; `gofmt -l .` and `go vet ./...` check formatting and static analysis; `go test -race ./...` runs unit and HTTP contract tests; `go test -race -tags=integration ./...` runs Redis, S3, and Docker integration tests. Build its container with `docker build -t reallive-media-worker ./media-worker`.
@@ -68,7 +70,7 @@ Match existing files: four-space indentation for Java/Kotlin, standard `gofmt` t
 
 ## Testing Guidelines
 
-Java uses JUnit Jupiter/Spring Boot tests named `*Test.java` or `*Tests.java`. Chat service, media server, and media worker use Go `testing` (`*_test.go`) and `testcontainers-go` (`-tags=integration`). Android uses JUnit 4 and AndroidX instrumentation. See the Web app conventions for its Node and Vitest suites. Add relevant regression tests for behavior changes.
+Java uses JUnit Jupiter/Spring Boot tests named `*Test.java` or `*Tests.java`. Chat service, VOD service, media server, and media worker use Go `testing` (`*_test.go`) and `testcontainers-go` (`-tags=integration`). Android uses JUnit 4 and AndroidX instrumentation. See the Web app conventions for its Node and Vitest suites. Add relevant regression tests for behavior changes.
 
 Run the checks relevant to the affected modules and behavior. For documentation-only changes, verify affected links and run `git diff --check`. Report the checks actually run and any failures or checks that could not be completed.
 
