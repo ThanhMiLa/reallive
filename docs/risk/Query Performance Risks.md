@@ -100,7 +100,7 @@ Không thấy SQL/JPA N+1 hoặc fan-out theo từng dòng. Truy vấn phân tra
 
 ## VOD Service
 
-Chưa có query nghiệp vụ để rà soát. Module chỉ có [điểm khởi động Spring Boot](../../vod-service/src/main/java/com/reallive/vodserivce/VodSerivceApplication.java#L1-L13), chưa có controller, repository, entity hay migration. [Bảng `vods`](../data-model/Data%20Model.md#L602-L628) mới là thiết kế; không tính thiếu index trên thiết kế là lỗi hiện tại.
+Chưa có query nghiệp vụ để rà soát. Module chỉ có [điểm khởi động Go](../../vod-service/cmd/vod-service/main.go), chưa có handler nghiệp vụ, repository hay migration. [Bảng `vods`](../data-model/Data%20Model.md#L594-L609) mới là thiết kế; không tính thiếu index trên thiết kế là lỗi hiện tại.
 
 ## Media Server
 
