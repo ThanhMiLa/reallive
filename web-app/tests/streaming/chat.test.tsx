@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { AxiosError } from 'axios'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { StreamChatPanel } from '@/components/chat/StreamChatPanel'
@@ -11,6 +12,7 @@ const USER = '10000000-0000-4000-8000-000000000001'
 const mocks = vi.hoisted(() => ({ history: vi.fn(), moderatorRoster: vi.fn(), refresh: vi.fn(), scrollToIndex: vi.fn(), sockets: [] as FakeSocket[], canSend: true, failSend: false }))
 class FakeSocket {
   connected = false
+  connectCalls = 0
   handlers = new Map<string, ((...args: unknown[]) => void)[]>()
   sent: { clientMessageId: string; content: string }[] = []
   nextSequence = 1
@@ -18,8 +20,8 @@ class FakeSocket {
     this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler as (...args: unknown[]) => void]); return this
   }
   trigger(event: string, value?: unknown) { this.handlers.get(event)?.forEach(fn => fn(value)) }
-  connect() { this.connected = true; queueMicrotask(() => this.trigger('connect')); return this }
-  disconnect() { this.connected = false; this.trigger('disconnect'); return this }
+  connect() { this.connectCalls++; this.connected = true; queueMicrotask(() => this.trigger('connect')); return this }
+  disconnect() { this.connected = false; this.trigger('disconnect', 'client disconnect'); return this }
   removeAllListeners() { this.handlers.clear(); return this }
   timeout() { return this }
   emit(event: string, input: { clientMessageId: string; content: string }, callback?: (...args: unknown[]) => void) {
@@ -34,7 +36,7 @@ class FakeSocket {
     return this
   }
 }
-vi.mock('socket.io-client', () => ({ io: () => { const socket = new FakeSocket(); mocks.sockets.push(socket); return socket } }))
+vi.mock('@/components/chat/chat-socket', () => ({ createChatSocket: () => { const socket = new FakeSocket(); mocks.sockets.push(socket); return socket } }))
 vi.mock('@/api/channel-moderation.api', () => ({
   channelModerationApi: {
     getModerationContext: async () => ({ allowedBanTypes: [], allowedUnbanTypes: [] }),
@@ -217,6 +219,60 @@ describe('stream chat', () => {
     expect(backToLatest.className).toContain('text-green-300')
     expect(backToLatest.className).not.toContain('bg-green-')
     expect(mocks.scrollToIndex).not.toHaveBeenCalled()
+  })
+  it('automatically reconnects after an involuntary transport disconnect', async () => {
+    mocks.history.mockResolvedValue(page([message(1)]))
+    mount()
+    await screen.findByText('Message 1')
+    const socket = mocks.sockets[0]
+    expect(socket.connectCalls).toBe(1)
+
+    vi.useFakeTimers()
+    try {
+      act(() => {
+        socket.connected = false
+        socket.trigger('disconnect', 'transport close')
+      })
+      expect(screen.getByText('Chat is temporarily unavailable.')).toBeTruthy()
+
+      await act(async () => {
+        vi.advanceTimersByTime(1500)
+        await Promise.resolve()
+      })
+      expect(socket.connectCalls).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+    await screen.findByText('Message 1')
+  })
+  it('attempts a single token refresh on opaque handshake failure and stops on 401 refresh rejection', async () => {
+    mocks.refresh.mockResolvedValueOnce(undefined)
+    mount()
+    await waitFor(() => expect(mocks.sockets).toHaveLength(1))
+    const socket = mocks.sockets[0]
+    await waitFor(() => expect(socket.connectCalls).toBe(1))
+
+    // Opaque browser 1006 handshake failure (no error.data) refreshes once and reconnects.
+    await act(async () => {
+      socket.connected = false
+      socket.trigger('connect_error', new Error('WebSocket connection failed'))
+      await Promise.resolve()
+    })
+    expect(mocks.refresh).toHaveBeenCalledTimes(1)
+    expect(socket.connectCalls).toBe(2)
+
+    // When refresh itself fails with 401, report UNAUTHENTICATED and stop retrying.
+    const authFailure = new AxiosError('Unauthorized', undefined, undefined, undefined, {
+      status: 401, statusText: 'Unauthorized', data: {}, headers: {}, config: { headers: {} } as never,
+    })
+    mocks.refresh.mockRejectedValueOnce(authFailure)
+    await act(async () => {
+      socket.connected = false
+      socket.trigger('connect_error', new Error('WebSocket connection failed'))
+      await Promise.resolve()
+    })
+    expect(mocks.refresh).toHaveBeenCalledTimes(2)
+    await screen.findByText('Sign in again to use chat.')
   })
 })
 

@@ -118,8 +118,8 @@ vi.mock('@/api/channel-moderation.api', async (importOriginal) => {
   }
 })
 vi.mock('@/api/chat.api', () => ({ chatApi: { history: mocks.chatHistory } }))
-vi.mock('socket.io-client', () => ({
-  io: () => {
+vi.mock('@/components/chat/chat-socket', () => ({
+  createChatSocket: () => {
     const socket = new FakeSocket()
     mocks.sockets.push(socket)
     return socket
